@@ -50,3 +50,40 @@ Implications for Product Decisions
 | **Documentation** | Must explain the *why* (systems thinking, feedback loops) not just the *how* (commands). The ICP will invest in understanding the model if they believe in the payoff. |
 | **Skills/CLAUDE.md** | The config refinement loop is the core value prop. Must be dead simple to enter and iterate on. First-class tooling for this loop is table stakes. |
 | **Vim** | Vim keybindings should work out of the box. Vim-style editing in the terminal should feel natural. |
+
+---
+
+Phase 2 ICP (Not Prioritized)
+------------------------------
+
+> **Status:** Documented for future reference. Do not broaden the current beachhead ICP until it is proven. Revisit when the technical beachhead is established and the "download and customize" model is ready.
+
+Evidence from multiple non-technical users validates that a broader market exists beyond the current technical ICP.
+
+### Profile
+
+Tech-comfortable knowledge workers who are **not** terminal users or developers. They use AI extensively for personal productivity, self-improvement, and life management — but through chat interfaces, not code.
+
+### Validated Signals
+
+- **One non-technical power user of a chat assistant**: refines their own instructions over time, and needs prioritization, not execution. Wants a personal assistant for thought capture, categorization and calendar integration, and feels overwhelmed by the pace of new features.
+- **One marketer**: tech-comfortable, non-terminal, and sees value in AI-augmented personal workflows.
+- **One early conversation**: wants a companion that is active without being invasive. The need is relational, not transactional.
+
+### Key Differences from Phase 1
+
+| Dimension | Phase 1 (Current) | Phase 2 |
+|---|---|---|
+| **Primary need** | Delegate execution to agents | Prioritization and life management |
+| **Interface** | Terminal / CLI | Chat, SMS, mobile |
+| **Relationship to code** | Writes it | Doesn't need to |
+| **Value of AgenC** | Agent orchestration | Persistent, personalized AI that compounds |
+| **"Inputs Not Outputs"** | Skills, CLAUDE.md, self-refine | Meta-refinement loops, instruction improvement |
+
+### What Carries Over
+
+The "Inputs Not Outputs" philosophy is universal — validated across both technical and non-technical users. The meta-refinement loop (refine instructions → better AI interactions → compound over time) is independently invented by users in both segments. This is the connective tissue between Phase 1 and Phase 2.
+
+### What's Different
+
+Phase 2 users need **prioritization, not execution**: help structuring what is in their heads into an order they can act on. This is a different product category — closer to a life coach than a coding assistant. The product form factor likely shifts from CLI to mobile/chat.
