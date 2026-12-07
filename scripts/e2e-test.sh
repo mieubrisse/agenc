@@ -9,13 +9,193 @@ script_dirpath="$(cd "$(dirname "${0}")" && pwd)"
 # don't try to resolve a UUID that only exists in the parent's universe.
 unset AGENC_MISSION_UUID
 
-repo_dirpath="$(cd "${script_dirpath}/.." && pwd)"
+# Physical path (pwd -P), matching the agenc-test wrapper and `make test-env`:
+# on macOS /tmp is a symlink to /private/tmp, and the pool session name is a
+# hash of the AGENC_DIRPATH string, so every path this script compares against
+# AgenC must use the same spelling the wrapper hands the server (KEV-328).
+repo_dirpath="$(cd "${script_dirpath}/.." && pwd -P)"
 agenc_test="${repo_dirpath}/_build/agenc-test"
 
 passed=0
 failed=0
 skipped=0
 total=0
+
+# Every skip names one of these classes, so the summary can report what kind of
+# coverage a run lacked rather than a bare number (KEV-121). Only the first is
+# expected anywhere: no environment this suite runs in has an authenticated
+# Claude conversation, so those checks skip on a laptop and in CI alike. Every
+# other class means a precondition the suite expected did not appear, and CI
+# sets E2E_FAIL_ON_ENVIRONMENT_SKIP=1 to fail on them, because a green run that
+# quietly skipped them would report coverage it does not have.
+#
+# The checks that cannot run in CI, or anywhere else this suite runs, are the
+# needs-claude-conversation ones, each pinned by unit tests instead:
+#   - "search-fzf orders results newest-first": needs indexed session content
+#     and a session title, both written only by a live conversation.
+#   - "mission peers emits no ANSI": a peer row needs a live Claude session.
+#   - "mission search emits no ANSI": a hit needs indexed session content.
+# .github/workflows/e2e.yml names the same list. Keep the two in step.
+SKIP_CLASS_NEEDS_CONVERSATION="needs-claude-conversation"
+SKIP_CLASS_NO_CLAUDE="no-claude-process"
+SKIP_CLASS_NO_WRAPPER_STATE="no-wrapper-state"
+SKIP_CLASS_FIXTURE_MISSING="fixture-missing"
+SKIP_CLASSES="${SKIP_CLASS_NEEDS_CONVERSATION} ${SKIP_CLASS_NO_CLAUDE} ${SKIP_CLASS_NO_WRAPPER_STATE} ${SKIP_CLASS_FIXTURE_MISSING}"
+
+describe_skip_class() {
+    case "${1}" in
+        "${SKIP_CLASS_NEEDS_CONVERSATION}") echo "needs an authenticated Claude conversation to populate its rows; no environment this suite runs in has one, with or without credentials" ;;
+        "${SKIP_CLASS_NO_CLAUDE}") echo "no Claude process appeared for the mission: the claude binary is missing, or the spawn failed" ;;
+        "${SKIP_CLASS_NO_WRAPPER_STATE}") echo "the wrapper reported no state over its socket: the socket path exceeds the macOS 104-byte limit (KEV-72)" ;;
+        "${SKIP_CLASS_FIXTURE_MISSING}") echo "an earlier step that builds this check's fixture (a mission, its tmux pane, the server PID file, a process environment) failed" ;;
+        *) echo "unknown skip class '${1}'" ;;
+    esac
+}
+
+# One line per skip, "<class>", so the summary can count them per class.
+skip_classes_seen=""
+
+# E2E_KNOWN_SKIPS is a newline-separated list of check names that the caller
+# knows will skip for a defect tracked elsewhere. A listed check that skips does
+# not trip E2E_FAIL_ON_ENVIRONMENT_SKIP. A listed check that runs fails the
+# suite, so the entry is deleted by the change that fixed it rather than left
+# to excuse a future regression.
+known_skips_taken=""
+
+# Records a skip of the check whose name the caller has already printed. Pass
+# the check's name as the third argument for it to be matchable against
+# E2E_KNOWN_SKIPS.
+record_skip() {
+    local skip_class="${1}"
+    local detail="${2}"
+    local check_name="${3:-}"
+    skipped=$((skipped + 1))
+    if [ -n "${check_name}" ] && printf '%s\n' "${E2E_KNOWN_SKIPS:-}" | grep -xF -- "${check_name}" >/dev/null; then
+        echo "SKIP [${skip_class}] (${detail}) [known: listed in E2E_KNOWN_SKIPS]"
+        known_skips_taken="${known_skips_taken}${check_name}"$'\n'
+        return 0
+    fi
+    echo "SKIP [${skip_class}] (${detail})"
+    skip_classes_seen="${skip_classes_seen}${skip_class}"$'\n'
+}
+
+# Every check in this script that asks "does this output contain X" goes through
+# text_matches (for text already captured) or command_output_matches (for a
+# command's output). Never pipe a command into `grep -q`: the preflight check
+# below refuses to run the suite if one appears.
+#
+# The reason is invisible at a glance. Under this script's `set -o pipefail`,
+# `producer | grep -q PATTERN` reports FAILURE when the pattern IS found, any
+# time the producer still has output to write after the matching line: grep -q
+# exits on its first match, the producer's next write hits a closed pipe, the
+# producer dies of SIGPIPE (exit 141), and pipefail makes 141 the pipeline's
+# status. It needs all three -- an early match, a producer still writing, and
+# pipefail -- so the same line typed into an interactive shell succeeds, and a
+# single trial can lose the race and "disprove" it. `echo "${var}" | grep -q` is
+# not exempt either: once the text outgrows the pipe buffer (64 KiB on macOS),
+# echo is still writing when grep exits.
+#
+# It fails silently in every direction, which is how it survived. In a "must
+# contain" check a match reads as a failed test. In a "must not contain" check
+# a regression reads as a pass. In a guard it reads as a SKIP that looks like an
+# environment limitation: the idle-timeout assertions below skipped on every
+# machine for this reason while two investigations looked at socket paths and
+# auth (KEV-77).
+#
+# Matching a here-string removes the producer from the pipeline: the shell has
+# written the whole text before grep starts, so there is nothing left to kill.
+
+# text_matches <text> <grep-args...>
+# grep -q with the given arguments, run over the text. Returns 0 on a match and
+# 1 on none. A grep error (a malformed pattern) stops the suite, because read as
+# "no match" it would pass every "must not contain" check that used it.
+text_matches() {
+    local text="${1}"
+    shift
+    local grep_status=0
+    grep -q "${@}" <<< "${text}" || grep_status=$?
+    if [ "${grep_status}" -gt 1 ]; then
+        echo "ERROR: grep failed (exit ${grep_status}) with arguments '${*}'" >&2
+        exit 1
+    fi
+    return "${grep_status}"
+}
+
+# command_output_matches <extended-regex> <command...>
+# Runs the command to completion, then matches its stdout and stderr against the
+# regex line by line. Returns 0 on a match, 1 when the command succeeded and
+# nothing matched, and 2 when the command itself exited non-zero, leaving that
+# exit status in last_command_exit (0 otherwise). A check that skips or passes
+# on "no match" must treat 2 differently: a probe whose command died is a broken
+# check, not an environment that cannot cover the behaviour.
+last_command_exit=0
+command_output_matches() {
+    local pattern="${1}"
+    shift
+    local output
+    last_command_exit=0
+    output="$("${@}" 2>&1)" || last_command_exit=$?
+    if [ "${last_command_exit}" -ne 0 ]; then
+        return 2
+    fi
+    text_matches "${output}" -E -- "${pattern}"
+}
+
+# short_id_from_create_output <text>
+# Echoes the short ID from a `mission new` output's "Created mission:" line.
+# awk reads to the end of the text rather than exiting on the match, so it can
+# never be the early-exiting reader text_matches warns about.
+short_id_from_create_output() {
+    awk '!found && /^Created mission:/ { print $3; found = 1 }' <<< "${1}"
+}
+
+# create_mission_and_echo_short_id <mission-new-args...>
+# Runs `mission new` to completion and echoes the short ID it created. A failed
+# `mission new` stops the suite, with its output, since some callers would read
+# a missing ID as a skip. Never pipe `mission new` into an early-exiting reader:
+# it writes "Running headless" after the "Created mission:" line, so a reader
+# that exits on that line kills it with SIGPIPE whenever it wins the race, and
+# the suite ends there with exit 141 and no message (KEV-223, CI run
+# 44958563319).
+create_mission_and_echo_short_id() {
+    local output
+    local exit_status=0
+    output="$("${agenc_test}" mission new "${@}" 2>&1)" || exit_status=$?
+    if [ "${exit_status}" -ne 0 ]; then
+        echo "ERROR: mission new ${*} exited ${exit_status}: ${output}" >&2
+        exit 1
+    fi
+    short_id_from_create_output "${output}"
+}
+
+# Poll `mission inspect` until it reports the wanted status, or give up after 20
+# seconds. Returns 0 on match; on failure, last_command_exit tells a dead
+# `mission inspect` apart from a status that never arrived.
+#
+# Polling, because the server asks the wrapper for its state over a socket with
+# a 500ms budget (wrapperQueryTimeout), tuned for `mission ls` being
+# interactive; under the load this suite generates that query can time out,
+# claude_state comes back nil and `mission inspect` falls back to RUNNING. A
+# single sample can therefore report a failure that says nothing about the
+# state machine.
+#
+# Polling makes an assertion meaningful only when the status is CHANGING to the
+# wanted value, or when the alternative cannot change back. Asserting a status
+# the mission already holds proves nothing on its own -- the first sample
+# returns immediately whether or not the event under test did anything.
+await_mission_status() {
+    local uuid="${1}"
+    local wanted="${2}"
+    local deadline=$((SECONDS + 20))
+    while [ "${SECONDS}" -lt "${deadline}" ]; do
+        if command_output_matches "^Status:[[:space:]]+${wanted}([[:space:]]|$)" \
+            "${agenc_test}" mission inspect "${uuid}"; then
+            return 0
+        fi
+        sleep 2
+    done
+    return 1
+}
 
 run_test() {
     local test_name="${1}"
@@ -65,8 +245,44 @@ run_test_output_contains() {
         return
     fi
 
-    if ! echo "${output}" | grep -qE "${expected_pattern}"; then
+    if ! text_matches "${output}" -E -- "${expected_pattern}"; then
         echo "FAIL (output missing pattern: ${expected_pattern})"
+        echo "    Output: ${output}" | head -5
+        failed=$((failed + 1))
+        return
+    fi
+
+    echo "PASS"
+    passed=$((passed + 1))
+}
+
+# The negative of run_test_output_contains: the command must exit 0 and its
+# output must NOT match the regex. The exit check matters as much as the match:
+# a command that died printed nothing, and nothing never matches.
+run_test_output_lacks() {
+    local test_name="${1}"
+    shift
+    local unexpected_pattern="${1}"
+    shift
+
+    total=$((total + 1))
+    printf "  %-50s " "${test_name}..."
+
+    local output
+    local actual_exit=0
+    output=$("$@" 2>&1) || actual_exit=$?
+
+    if [ "${actual_exit}" -ne 0 ]; then
+        echo "FAIL (exit ${actual_exit}, expected 0)"
+        if [ -n "${output}" ]; then
+            echo "    Output: ${output}" | head -5
+        fi
+        failed=$((failed + 1))
+        return
+    fi
+
+    if text_matches "${output}" -E -- "${unexpected_pattern}"; then
+        echo "FAIL (output contains pattern: ${unexpected_pattern})"
         echo "    Output: ${output}" | head -5
         failed=$((failed + 1))
         return
@@ -95,7 +311,7 @@ run_test_eventually_output_contains() {
     local output=""
     while [ "${SECONDS}" -lt "${deadline}" ]; do
         output=$("$@" 2>&1) || true
-        if echo "${output}" | grep -qE "${expected_pattern}"; then
+        if text_matches "${output}" -E -- "${expected_pattern}"; then
             echo "PASS"
             passed=$((passed + 1))
             return
@@ -196,6 +412,35 @@ if [ ! -d "${repo_dirpath}/_test-env" ]; then
     exit 1
 fi
 
+# A pipe into `grep -q`, or into an awk program that can `exit`, reads as
+# correct and dies of SIGPIPE whenever the reader stops before the writer; see
+# text_matches and create_mission_and_echo_short_id above. Refuse to run rather
+# than let one back in. awk first joins a line ending in `|` to the next, so a
+# pipe split across lines is still seen; a pipe that starts a continuation line
+# already sits on one line.
+early_exit_pipe_scan_exit=0
+early_exit_pipe_lines="$(awk '{
+        if (pending != "") { line = pending " " $0; line_number = pending_line_number } else { line = $0; line_number = NR }
+        if (line ~ /\|[[:space:]]*$/) { pending = line; pending_line_number = line_number; next }
+        pending = ""
+        print line_number ":" line
+    }' "${BASH_SOURCE[0]}" \
+    | grep -E -e '\|&?[[:space:]]*(command[[:space:]]+)?[ef]?grep[[:space:]]([^|;&]*[[:space:]])?(-[A-Za-z]*q[A-Za-z]*|--quiet|--silent)([[:space:]]|$)' \
+        -e '\|&?[[:space:]]*(command[[:space:]]+)?awk[[:space:]][^|]*[^A-Za-z_]exit([^A-Za-z_]|$)')" \
+    || early_exit_pipe_scan_exit=$?
+if [ "${early_exit_pipe_scan_exit}" -gt 1 ]; then
+    echo "ERROR: could not scan ${BASH_SOURCE[0]} for pipes into early-exiting readers (grep exit ${early_exit_pipe_scan_exit})."
+    exit 1
+fi
+# Comment lines may name the form; only code counts.
+early_exit_pipe_lines="$(grep -vE '^[0-9]+:[[:space:]]*#' <<< "${early_exit_pipe_lines}" || true)"
+if [ -n "${early_exit_pipe_lines}" ]; then
+    echo "ERROR: ${BASH_SOURCE[0]} pipes a command into 'grep -q' or an exiting awk, which under pipefail can fail with SIGPIPE (exit 141)."
+    echo "Use text_matches, command_output_matches or create_mission_and_echo_short_id instead. Offending lines:"
+    echo "${early_exit_pipe_lines}"
+    exit 1
+fi
+
 echo "Running E2E tests against ${agenc_test}"
 echo "Test environment: ${repo_dirpath}/_test-env"
 echo ""
@@ -231,7 +476,7 @@ run_test "config --help succeeds" \
 
 run_test_output_contains "config get returns a value or unset" \
     "(unset|.+)" \
-    "${agenc_test}" config get defaultModel
+    "${agenc_test}" config get claudeArgs
 
 run_test "config sleep --help succeeds" \
     0 \
@@ -437,15 +682,9 @@ run_test "a cron that will never fire is configured" \
 # first-seen guard from a missing one -- do not read it as covering that. The
 # real discriminating check is "a cron planted mid-spell earns no note" at the end
 # of this script, backed by the unit tests in cron_health_loop_test.go.
-total=$((total + 1))
-printf "  %-50s " "nothing is reported the instant a cron is added..."
-if "${agenc_test}" notification ls --all 2>/dev/null | grep -q 'cron\.quiet'; then
-    echo "FAIL (a cron was reported quiet the moment it was created)"
-    failed=$((failed + 1))
-else
-    echo "PASS"
-    passed=$((passed + 1))
-fi
+run_test_output_lacks "nothing is reported the instant a cron is added" \
+    'cron\.quiet' \
+    "${agenc_test}" notification ls --all
 
 echo ""
 echo "--- Prime ---"
@@ -523,7 +762,7 @@ run_test "config repoConfig set --description= clears the value" \
 total=$((total + 1))
 printf "  %-50s " "repo ls no longer shows cleared description..."
 ls_output=$("${agenc_test}" repo ls 2>&1) || true
-if echo "${ls_output}" | grep -q "Updated test description"; then
+if text_matches "${ls_output}" "Updated test description"; then
     echo "FAIL (cleared description still present in output)"
     echo "    Output: ${ls_output}" | head -5
     failed=$((failed + 1))
@@ -600,7 +839,7 @@ run_test_no_crash "mission reload --async with bad ID does not crash" \
 total=$((total + 1))
 printf "  %-50s " "mission detach error message mentions sandbox..."
 detach_output=$(env -u TMUX -u AGENC_CALLING_SESSION_NAME "${agenc_test}" mission detach deadbeef 2>&1 || true)
-if echo "${detach_output}" | grep -qE "sandbox"; then
+if text_matches "${detach_output}" -E "sandbox"; then
     echo "PASS"
     passed=$((passed + 1))
 else
@@ -670,8 +909,7 @@ if [ -n "${mission_short_id}" ]; then
 else
     total=$((total + 1))
     printf "  %-50s " "search-fzf finds mission by short ID..."
-    echo "SKIP (could not create test mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not create test mission"
 fi
 
 # Regression: the attach picker reload command (search-fzf) still renders rows
@@ -689,8 +927,7 @@ run_test_no_crash "mission search-fzf empty query renders" \
 # stays visible — see agenc-t3fb.
 total=$((total + 1))
 printf "  %-50s " "search-fzf orders results newest-first..."
-echo "SKIP (cannot populate discriminating rows in the test environment)"
-skipped=$((skipped + 1))
+record_skip "${SKIP_CLASS_NEEDS_CONVERSATION}" "cannot populate discriminating rows in the test environment"
 
 echo ""
 echo "--- LAST PROMPT column (requires server) ---"
@@ -701,17 +938,9 @@ run_test_output_contains "mission ls header shows LAST PROMPT" \
     "${agenc_test}" mission ls
 
 # mission ls does NOT render the old column header
-if "${agenc_test}" mission ls 2>&1 | grep -q "LAST ACTIVE"; then
-    total=$((total + 1))
-    printf "  %-50s " "mission ls header no longer LAST ACTIVE..."
-    echo "FAIL (still contains LAST ACTIVE)"
-    failed=$((failed + 1))
-else
-    total=$((total + 1))
-    printf "  %-50s " "mission ls header no longer LAST ACTIVE..."
-    echo "PASS"
-    passed=$((passed + 1))
-fi
+run_test_output_lacks "mission ls header no longer LAST ACTIVE" \
+    "LAST ACTIVE" \
+    "${agenc_test}" mission ls
 
 echo ""
 echo "--- Auto-Summary Pipeline (requires server) ---"
@@ -799,9 +1028,9 @@ if [ -n "${notif_short_id}" ]; then
     # After read, the entry shouldn't appear in unread filter — but other
     # unread notifications may exist from earlier tests, so filter to ours
     # by short ID.
-    run_test "notification ls --kind=e2e.test no longer includes our entry" \
-        1 \
-        bash -c "'${agenc_test}' notification ls --kind=e2e.test 2>&1 | grep -q '${notif_short_id}'"
+    run_test_output_lacks "notification ls --kind=e2e.test no longer includes our entry" \
+        "${notif_short_id}" \
+        "${agenc_test}" notification ls --kind=e2e.test
 
     run_test_output_contains "notification ls --all still shows it" \
         "E2E Hello" \
@@ -826,9 +1055,9 @@ if [ -n "${notif_short_id}" ]; then
         "as unread" \
         "${agenc_test}" notification toggle-read "${notif_short_id}"
 
-    run_test "notification toggle-read leaves it unread (visible in unread filter)" \
-        0 \
-        bash -c "'${agenc_test}' notification ls --kind=e2e.test 2>&1 | grep -q '${notif_short_id}'"
+    run_test_output_contains "notification toggle-read leaves it unread (visible in unread filter)" \
+        "${notif_short_id}" \
+        "${agenc_test}" notification ls --kind=e2e.test
 
     run_test_output_contains "notification toggle-read flips unread -> read" \
         "as read" \
@@ -855,9 +1084,11 @@ if [ -n "${mission_short_id}" ]; then
     env_mission_notif_id=$(echo "${env_mission_notif_output}" | grep -oE "'[0-9a-f]{8}'" | head -1 | tr -d "'")
 
     if [ -n "${env_mission_notif_id}" ]; then
-        run_test "notification new picks up AGENC_MISSION_UUID when --mission-id omitted" \
-            0 \
-            bash -c "'${agenc_test}' notification manage-fzf-input | grep '${env_mission_notif_id}' | grep -q '${mission_short_id}'"
+        # Each row opens with the notification's short ID; the mission column
+        # follows it on the same row.
+        run_test_output_contains "notification new picks up AGENC_MISSION_UUID when --mission-id omitted" \
+            "^${env_mission_notif_id}.*${mission_short_id}" \
+            "${agenc_test}" notification manage-fzf-input
     else
         total=$((total + 1))
         printf "  %-50s " "notification new picks up AGENC_MISSION_UUID..."
@@ -986,11 +1217,46 @@ real_claude_json="${HOME}/.claude.json"
 
 mkdir -p "${statey_config_dir}/skills" "${statey_config_dir}/hooks"
 
-# (e/prep) Snapshot the real ~/.claude.json mtime BEFORE the run (guard: AgenC
-# must write only into the isolated config dir, never the developer's real file).
-real_claude_json_mtime_before=""
-if [ -f "${real_claude_json}" ]; then
-    real_claude_json_mtime_before=$(stat -f %m "${real_claude_json}" 2>/dev/null || echo "")
+# (e/prep) Snapshot which test-env paths the real ~/.claude.json mentions BEFORE
+# the run (guard: AgenC must write only into the isolated config dir, never the
+# developer's real file). The guard reads content, not mtime: every other Claude
+# Code session on the machine rewrites ~/.claude.json, so its mtime moves during
+# any long run (KEV-422). A leaked trust entry is keyed by a mission agent dir
+# under the test env, and mission UUIDs are fresh per run, so a test-env path
+# that appears during the run can only have come from this run.
+#
+# Prints each distinct JSON string in the file that starts with the test env dir,
+# one per line, in code-point order (which `LC_ALL=C comm` expects). A missing
+# file prints nothing. Each string literal is decoded before the prefix test,
+# because Go's encoder writes & < > in a key as &-style escapes. A scan of
+# string literals rather than a whole-file parse, so a read that races another
+# session's write cannot error out.
+test_env_paths_in_claude_json() {
+    local claude_json_filepath="${1}"
+    python3 - "${claude_json_filepath}" "${statey_test_env_dir}/" <<'PY'
+import json, os, re, sys
+path, prefix = sys.argv[1], sys.argv[2]
+if not os.path.exists(path):
+    sys.exit(0)
+with open(path, encoding="utf-8", errors="replace") as f:
+    text = f.read()
+found = set()
+for literal in re.findall(r'"(?:[^"\\]|\\.)*"', text):
+    try:
+        value = json.loads(literal)
+    except ValueError:
+        continue
+    if value.startswith(prefix):
+        found.add(value)
+for value in sorted(found):
+    print(value)
+PY
+}
+
+real_claude_json_test_paths_before=""
+real_claude_json_scan_ok=true
+if ! real_claude_json_test_paths_before=$(test_env_paths_in_claude_json "${real_claude_json}"); then
+    real_claude_json_scan_ok=false
 fi
 
 # Create a real headless mission that triggers a tool use. The op-settings file
@@ -1109,9 +1375,15 @@ PY
     #     this harness. The direct `claude --print` invocation is the faithful,
     #     firing-provable exercise of the same `--settings` mechanism.
     #
-    #     Robustness: if Claude cannot launch here (no binary / no token / the
-    #     run fails), we print a VISIBLE NAMED SKIP rather than a can't-fail grep,
-    #     so the gap is never a silent green.
+    #     No credentials are needed, and the check no longer asks for them: run
+    #     without any, `claude --print` fires both SessionStart hooks and only
+    #     then exits 1 with "Not logged in" (measured against Claude Code
+    #     2.1.311, KEV-121). So Claude's exit status says nothing about the
+    #     hooks and is ignored; the sentinels are the assertion. The token is
+    #     still passed when the test env has one, to mirror BuildClaudeCmd.
+    #
+    #     Robustness: if the claude binary is absent we print a VISIBLE NAMED
+    #     SKIP rather than a can't-fail grep, so the gap is never a silent green.
     statey_claude_bin="$(command -v claude 2>/dev/null || true)"
     statey_token_file="${statey_test_env_dir}/cache/oauth-token"
     statey_union_user_sentinel="${statey_config_dir}/statey-union-user-fired"
@@ -1153,13 +1425,20 @@ PY
       '}' > "${statey_union_settings_file}"
 
     statey_union_ran=0
-    if [ -n "${statey_claude_bin}" ] && [ -f "${statey_token_file}" ]; then
+    if [ -n "${statey_claude_bin}" ]; then
         # Mirror BuildClaudeCmd's env: CLAUDE_CONFIG_DIR at the isolated config
-        # dir, the machine token, and --settings <file>. --print keeps it one-shot.
-        CLAUDE_CONFIG_DIR="${statey_config_dir}" \
-        CLAUDE_CODE_OAUTH_TOKEN="$(cat "${statey_token_file}")" \
+        # dir, the machine token when there is one, and --settings <file>.
+        # --print keeps it one-shot.
+        (
+            export CLAUDE_CONFIG_DIR="${statey_config_dir}"
+            if [ -f "${statey_token_file}" ]; then
+                CLAUDE_CODE_OAUTH_TOKEN="$(cat "${statey_token_file}")"
+                export CLAUDE_CODE_OAUTH_TOKEN
+            fi
             timeout 60 "${statey_claude_bin}" --settings "${statey_union_settings_file}" \
-            --print -p "Say only the word: pong" >/dev/null 2>&1 && statey_union_ran=1 || statey_union_ran=0
+                --print -p "Say only the word: pong" >/dev/null 2>&1
+        ) || true
+        statey_union_ran=1
     fi
 
     total=$((total + 1))
@@ -1168,10 +1447,8 @@ PY
         echo "PASS"
         passed=$((passed + 1))
     elif [ "${statey_union_ran}" -eq 0 ]; then
-        # Environment could not launch Claude (no binary/token, or run failed).
-        # Visible named skip — never a silent green.
-        echo "SKIP: --settings union firing check — Claude did not launch in this env"
-        skipped=$((skipped + 1))
+        # No claude binary on PATH. Visible named skip — never a silent green.
+        record_skip "${SKIP_CLASS_NO_CLAUDE}" "claude binary not on PATH"
     else
         echo "FAIL (union did not fire: user_sentinel=$([ -f "${statey_union_user_sentinel}" ] && echo yes || echo no), settings_sentinel=$([ -f "${statey_union_settings_sentinel}" ] && echo yes || echo no))"
         failed=$((failed + 1))
@@ -1190,19 +1467,28 @@ PY
     fi
 fi
 
-# (e) GUARD: the developer's real ~/.claude.json mtime is unchanged across the
-#     run — proves AgenC's trust write hit ONLY the isolated config dir.
+# (e) GUARD: no test-env path appeared in the developer's real ~/.claude.json
+#     across the run — proves AgenC's trust write hit ONLY the isolated config
+#     dir. Runs before the `mission rm` below, which would prune a leaked entry.
+#     A scan that cannot run is a FAIL, never a SKIP: a guard that inspects
+#     nothing must not read as green.
 total=$((total + 1))
 printf "  %-50s " "State Y: real ~/.claude.json untouched (guard)..."
-real_claude_json_mtime_after=""
-if [ -f "${real_claude_json}" ]; then
-    real_claude_json_mtime_after=$(stat -f %m "${real_claude_json}" 2>/dev/null || echo "")
+real_claude_json_test_paths_after=""
+if ! real_claude_json_test_paths_after=$(test_env_paths_in_claude_json "${real_claude_json}"); then
+    real_claude_json_scan_ok=false
 fi
-if [ "${real_claude_json_mtime_before}" = "${real_claude_json_mtime_after}" ]; then
+real_claude_json_new_test_paths=$(LC_ALL=C comm -13 \
+    <(printf '%s\n' "${real_claude_json_test_paths_before}") \
+    <(printf '%s\n' "${real_claude_json_test_paths_after}") | sed '/^$/d')
+if [ "${real_claude_json_scan_ok}" != "true" ]; then
+    echo "FAIL (could not scan ${real_claude_json}; needs python3)"
+    failed=$((failed + 1))
+elif [ -z "${real_claude_json_new_test_paths}" ]; then
     echo "PASS"
     passed=$((passed + 1))
 else
-    echo "FAIL (real ~/.claude.json mtime changed: ${real_claude_json_mtime_before} -> ${real_claude_json_mtime_after})"
+    echo "FAIL (test-env paths written to real ${real_claude_json}: $(echo "${real_claude_json_new_test_paths}" | tr '\n' ' '))"
     failed=$((failed + 1))
 fi
 
@@ -1241,7 +1527,7 @@ run_guard_assert_blocks() {
     printf "  %-50s " "${test_name}..."
     local out
     out=$(run_guard "${payload}")
-    if echo "${out}" | grep -qE 'permissionDecision.*deny'; then
+    if text_matches "${out}" -E 'permissionDecision.*deny'; then
         echo "PASS"
         passed=$((passed + 1))
     else
@@ -1355,7 +1641,7 @@ AGENC_MISSION_UUID="${fake_parent_uuid}" run_test_output_contains \
 headless_from_mission_output=$(AGENC_MISSION_UUID="${fake_parent_uuid}" "${agenc_test}" mission new --blank --headless --no-focus 2>&1) || true
 total=$((total + 1))
 printf "  %-50s " "headless from mission not reported as attached..."
-if echo "${headless_from_mission_output}" | grep -q "Launched in tmux pool"; then
+if text_matches "${headless_from_mission_output}" "Launched in tmux pool"; then
     echo "FAIL (headless spawn printed 'Launched in tmux pool')"
     failed=$((failed + 1))
 else
@@ -1390,7 +1676,7 @@ peer_test_mission_id=$(sqlite3 "${db_filepath}" "SELECT id FROM missions ORDER B
 peer_inspect_output=""
 for _ in $(seq 1 15); do
     peer_inspect_output=$("${agenc_test}" mission inspect "${peer_test_mission_id}" 2>&1 || true)
-    if echo "${peer_inspect_output}" | grep -q "no live Claude session"; then
+    if text_matches "${peer_inspect_output}" "no live Claude session"; then
         break
     fi
     sleep 1
@@ -1398,7 +1684,7 @@ done
 
 total=$((total + 1))
 printf "  %-50s " "mission inspect names the missing-peer reason..."
-if echo "${peer_inspect_output}" | grep -q "^Peer:.*no live Claude session"; then
+if text_matches "${peer_inspect_output}" "^Peer:.*no live Claude session"; then
     echo "PASS"
     passed=$((passed + 1))
 else
@@ -1459,15 +1745,9 @@ run_test_output_contains \
 # Regression guard against reintroducing the old Layer 1 CLAUDE.md prepend
 # title. If this string ever shows up in 'agenc prime' output, someone re-added
 # the old agent_instructions.md content under a new name.
-if "${agenc_test}" prime 2>&1 | grep -q "AgenC Agent Operating Instructions"; then
-    echo "FAIL: agenc prime output contains old 'AgenC Agent Operating Instructions' header — Layer 1 prepend content has been reintroduced"
-    failed=$((failed + 1))
-    total=$((total + 1))
-else
-    echo "PASS: agenc prime output does not contain old Layer 1 header"
-    passed=$((passed + 1))
-    total=$((total + 1))
-fi
+run_test_output_lacks "prime omits the old Layer 1 prepend header" \
+    "AgenC Agent Operating Instructions" \
+    "${agenc_test}" prime
 
 echo ""
 echo "--- Watcher FD-Leak Regression (agenc-ku7h) ---"
@@ -1508,7 +1788,7 @@ sleep 5
 total=$((total + 1))
 printf "  %-50s " "writeable-copy registered for FD test..."
 wc_ls_output=$("${agenc_test}" repo writeable-copy ls 2>&1) || true
-if echo "${wc_ls_output}" | grep -q "fd-leak-guard"; then
+if text_matches "${wc_ls_output}" "fd-leak-guard"; then
     echo "PASS"
     passed=$((passed + 1))
 else
@@ -1535,14 +1815,207 @@ if [ -f "${server_pid_file}" ]; then
 else
     total=$((total + 1))
     printf "  %-50s " "FD count stays under 1000 (agenc-ku7h)"
-    echo "SKIP (server PID file not found at ${server_pid_file})"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "server PID file not found at ${server_pid_file}"
 fi
 
 # Clean up the writeable-copy config entry and the synthetic dir.
 "${agenc_test}" repo writeable-copy unset "${fd_test_repo}" >/dev/null 2>&1 || true
 sleep 1
 rm -rf "${fd_test_dir}"
+
+echo ""
+echo "--- Writeable-copy bulk-change guard (requires server) ---"
+
+# KEV-223: the sync loop once committed 149.5 MB of a drill's program output
+# into a repo's permanent history, and nothing said so for a month. A pass over
+# the auto-commit limits (autoCommitMaxFiles, autoCommitMaxBytes) must be held
+# back with a notification naming the repo and the volume, while ordinary edits
+# keep syncing with nothing new to do.
+#
+# The fixture is a throwaway bare repo as origin and a clone of it as the
+# writeable copy, both under one mktemp dir that is removed at the end, so the
+# real sync loop commits and pushes against nothing anyone else syncs. With no
+# library clone for the repo, expectedOriginURLForRepo is empty and the origin
+# check is skipped.
+#
+# The copy is registered through a symlinked ancestor directory, because the
+# watcher once re-ticked forever on such a path (KEV-366); the idle check below
+# fails if it does so again. The link is an ancestor and not the copy itself
+# because `writeable-copy set` resolves a symlink in the last path element.
+bulk_scratch_dirpath="$(mktemp -d -t agenc-e2e-bulk-XXXXXX)"
+bulk_remote_dirpath="${bulk_scratch_dirpath}/remote.git"
+mkdir "${bulk_scratch_dirpath}/real"
+ln -s real "${bulk_scratch_dirpath}/link"
+bulk_copy_dirpath="${bulk_scratch_dirpath}/link/copy"
+bulk_repo="github.com/e2e-bulk-guard/bulk-guard"
+bulk_file_count=2000 # an order of magnitude over autoCommitMaxFiles (200)
+git init -q --bare "${bulk_remote_dirpath}"
+git -C "${bulk_remote_dirpath}" symbolic-ref HEAD refs/heads/main
+git init -q -b main "${bulk_copy_dirpath}"
+git -C "${bulk_copy_dirpath}" config user.email "e2e@example.com"
+git -C "${bulk_copy_dirpath}" config user.name "e2e"
+git -C "${bulk_copy_dirpath}" remote add origin "${bulk_remote_dirpath}"
+printf "seed\n" > "${bulk_copy_dirpath}/README.md"
+git -C "${bulk_copy_dirpath}" add -A
+git -C "${bulk_copy_dirpath}" commit -q -m "seed"
+git -C "${bulk_copy_dirpath}" push -q -u origin main
+git -C "${bulk_copy_dirpath}" fetch -q origin
+git -C "${bulk_copy_dirpath}" symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/main
+
+bulk_remote_commit_count() {
+    git -C "${bulk_remote_dirpath}" rev-list --count main
+}
+
+# Polls until the remote holds the wanted commit count. The watcher normally
+# ticks within a few seconds (3-second debounce); 90 seconds also covers a
+# missed filesystem event, which the one-minute sweep catches.
+await_bulk_remote_commit_count() {
+    local wanted="${1}"
+    local deadline=$((SECONDS + 90))
+    while [ "${SECONDS}" -lt "${deadline}" ]; do
+        if [ "$(bulk_remote_commit_count)" = "${wanted}" ]; then
+            return 0
+        fi
+        sleep 1
+    done
+    return 1
+}
+
+# `writeable-copy set` only writes config. Without a running server the copy is
+# not watched until some later command starts one, by which time both writes
+# below would have landed and been measured as a single pass.
+"${agenc_test}" server start >/dev/null 2>&1 || true
+"${agenc_test}" repo writeable-copy set "${bulk_repo}" "${bulk_copy_dirpath}" >/dev/null 2>&1 || true
+sleep 5 # config-watcher debounce plus watcher startup, as in the FD test above
+
+# Ordinary work: one edit is committed and pushed with nothing else to do.
+printf "an ordinary edit\n" > "${bulk_copy_dirpath}/notes.md"
+total=$((total + 1))
+printf "  %-50s " "an ordinary edit auto-commits and pushes..."
+if await_bulk_remote_commit_count 2; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (remote has $(bulk_remote_commit_count) commits, expected 2)"
+    failed=$((failed + 1))
+fi
+
+# The bulk write lands as one rename, so no tick can see it half-written: this
+# tests the per-pass guard, not how fast the loop races a writer.
+bulk_staging_dirpath="${bulk_scratch_dirpath}/staging-OUTPUT"
+mkdir -p "${bulk_staging_dirpath}"
+for i in $(seq 1 "${bulk_file_count}"); do
+    printf "generated %s\n" "${i}" > "${bulk_staging_dirpath}/img_${i}.png"
+done
+mv "${bulk_staging_dirpath}" "${bulk_copy_dirpath}/OUTPUT"
+
+bulk_kind="writeable_copy.bulk_change"
+bulk_title_pattern="Auto-commit held back on ${bulk_repo}: ${bulk_file_count} new or changed files"
+total=$((total + 1))
+printf "  %-50s " "a bulk write posts a notification naming repo+volume..."
+bulk_deadline=$((SECONDS + 90))
+bulk_notified=1
+while [ "${SECONDS}" -lt "${bulk_deadline}" ]; do
+    if command_output_matches "${bulk_title_pattern}" \
+        "${agenc_test}" notification ls --repo "${bulk_repo}" --kind "${bulk_kind}"; then
+        bulk_notified=0
+        break
+    fi
+    sleep 1
+done
+if [ "${bulk_notified}" -eq 0 ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (no '${bulk_kind}' notification matching '${bulk_title_pattern}' within 90s)"
+    failed=$((failed + 1))
+fi
+
+total=$((total + 1))
+printf "  %-50s " "the bulk write never reaches the remote's history..."
+if [ "$(bulk_remote_commit_count)" = "2" ] && [ -z "$(git -C "${bulk_remote_dirpath}" ls-tree -r --name-only main -- OUTPUT)" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (remote has $(bulk_remote_commit_count) commits; OUTPUT/ in its tree: $(git -C "${bulk_remote_dirpath}" ls-tree -r --name-only main -- OUTPUT | wc -l | tr -d ' ') files)"
+    failed=$((failed + 1))
+fi
+
+total=$((total + 1))
+printf "  %-50s " "the held files are all still on disk..."
+bulk_files_on_disk=$(find "${bulk_copy_dirpath}/OUTPUT" -type f | wc -l | tr -d ' ')
+if [ "${bulk_files_on_disk}" = "${bulk_file_count}" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (${bulk_files_on_disk} files on disk, expected ${bulk_file_count})"
+    failed=$((failed + 1))
+fi
+
+run_test_output_contains "writeable-copy ls shows the copy held as bulk_change" \
+    "bulk_change" \
+    "${agenc_test}" repo writeable-copy ls
+
+# Another edit while held triggers another tick: still held, still one
+# notification for the episode rather than one per tick.
+printf "an edit made while held\n" > "${bulk_copy_dirpath}/notes2.md"
+sleep 8
+total=$((total + 1))
+printf "  %-50s " "a held episode notifies exactly once..."
+bulk_notifications=$("${agenc_test}" notification ls --all --repo "${bulk_repo}" --kind "${bulk_kind}" 2>&1) || true
+bulk_notification_count=$(grep -c -- "${bulk_kind}" <<< "${bulk_notifications}" || true)
+if [ "${bulk_notification_count}" = "1" ] && [ "$(bulk_remote_commit_count)" = "2" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (${bulk_notification_count} notifications, remote at $(bulk_remote_commit_count) commits; expected 1 and 2)"
+    failed=$((failed + 1))
+fi
+
+# KEV-366: every tick on a held copy logs one line, so an idle held copy shows
+# whether the watcher re-ticks on its own ticks' index writes. The unconditional
+# sweep runs once a minute, so it lands at most once in the window, and one more
+# tick is allowed for a late event from the edit above. The bug ticks about
+# every three seconds: 7 in this window with the fix reverted.
+bulk_idle_window_seconds=20
+bulk_idle_max_ticks=2
+bulk_server_log_filepath="${repo_dirpath}/_test-env/server/server.log"
+bulk_held_tick_count() {
+    grep -c -- "Writeable-copy '${bulk_repo}': auto-commit held back" "${bulk_server_log_filepath}" || true
+}
+total=$((total + 1))
+printf "  %-50s " "an idle copy under a symlinked path does not re-tick..."
+bulk_ticks_before=$(bulk_held_tick_count)
+sleep "${bulk_idle_window_seconds}"
+bulk_idle_ticks=$(($(bulk_held_tick_count) - bulk_ticks_before))
+if [ "${bulk_ticks_before}" -ge 1 ] && [ "${bulk_idle_ticks}" -le "${bulk_idle_max_ticks}" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (${bulk_idle_ticks} ticks in ${bulk_idle_window_seconds}s idle, expected at most ${bulk_idle_max_ticks}; ${bulk_ticks_before} logged before, expected at least 1)"
+    failed=$((failed + 1))
+fi
+
+# Release by the route the notification gives for generated output: ignore it.
+# The held edit and the .gitignore then sync as one ordinary pass.
+printf "OUTPUT/\n" > "${bulk_copy_dirpath}/.gitignore"
+total=$((total + 1))
+printf "  %-50s " "ignoring the output releases the held edit..."
+if await_bulk_remote_commit_count 3 && [ -n "$(git -C "${bulk_remote_dirpath}" ls-tree -r --name-only main -- notes2.md)" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (remote has $(bulk_remote_commit_count) commits, expected 3 including notes2.md)"
+    failed=$((failed + 1))
+fi
+
+run_test_output_lacks "writeable-copy ls no longer shows bulk_change" \
+    "bulk_change" \
+    "${agenc_test}" repo writeable-copy ls
+
+"${agenc_test}" repo writeable-copy unset "${bulk_repo}" >/dev/null 2>&1 || true
+sleep 1
+rm -rf "${bulk_scratch_dirpath}"
 
 echo ""
 echo "--- Mission detach across tmux sessions (requires server + tmux) ---"
@@ -1572,8 +2045,7 @@ fi
 if [ -z "${detach_mission_pane}" ]; then
     total=$((total + 1))
     printf "  %-50s " "detach unlinks a window in another session..."
-    echo "SKIP (could not create a mission with a tmux pane)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not create a mission with a tmux pane"
 else
     detach_pool_session="agenc-${detach_namespace}-pool"
     detach_host_session="agenc-${detach_namespace}-e2e-host"
@@ -1584,10 +2056,11 @@ else
     tmux new-session -d -s "${detach_caller_session}" -x 80 -y 24
 
     # is_pane_in_session <session-name> — exit 0 when the mission's pane is
-    # visible in that tmux session.
+    # visible in that tmux session, 1 when it is not, and 2 when the session
+    # could not be listed at all (see command_output_matches).
     is_pane_in_session() {
-        tmux list-panes -s -t "=${1}" -F "#{pane_id}" 2>/dev/null \
-            | grep -qx "%${detach_mission_pane}"
+        command_output_matches "^%${detach_mission_pane}$" \
+            tmux list-panes -s -t "=${1}" -F "#{pane_id}"
     }
 
     # The mission's window lives in a session the caller is not sitting in.
@@ -1610,8 +2083,13 @@ else
 
     total=$((total + 1))
     printf "  %-50s " "detach unlinked the window from the host session"
-    if is_pane_in_session "${detach_host_session}"; then
+    pane_lookup_status=0
+    is_pane_in_session "${detach_host_session}" || pane_lookup_status=$?
+    if [ "${pane_lookup_status}" -eq 0 ]; then
         echo "FAIL (pane %${detach_mission_pane} still in ${detach_host_session})"
+        failed=$((failed + 1))
+    elif [ "${pane_lookup_status}" -eq 2 ]; then
+        echo "FAIL (could not list ${detach_host_session}: tmux exit ${last_command_exit})"
         failed=$((failed + 1))
     else
         echo "PASS"
@@ -1645,8 +2123,13 @@ else
 
     total=$((total + 1))
     printf "  %-50s " "detach unlinked the window from the caller session"
-    if is_pane_in_session "${detach_caller_session}"; then
+    pane_lookup_status=0
+    is_pane_in_session "${detach_caller_session}" || pane_lookup_status=$?
+    if [ "${pane_lookup_status}" -eq 0 ]; then
         echo "FAIL (pane %${detach_mission_pane} still in ${detach_caller_session})"
+        failed=$((failed + 1))
+    elif [ "${pane_lookup_status}" -eq 2 ]; then
+        echo "FAIL (could not list ${detach_caller_session}: tmux exit ${last_command_exit})"
         failed=$((failed + 1))
     else
         echo "PASS"
@@ -1666,8 +2149,7 @@ echo "--- Side Draft keeps its draft file (requires server + tmux) ---"
 # the user had typed. The file must outlive the command; the OS reaps it.
 
 draft_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
-draft_mission_short_id=$("${agenc_test}" mission new --blank --headless --no-focus 2>&1 \
-    | awk '/^Created mission:/{print $3; exit}')
+draft_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 draft_mission_pane=""
 if [ -n "${draft_mission_short_id}" ]; then
     draft_mission_pane=$(sqlite3 "${draft_db_filepath}" \
@@ -1677,8 +2159,7 @@ fi
 if [ -z "${draft_mission_pane}" ]; then
     total=$((total + 1))
     printf "  %-50s " "mission draft leaves the draft file on disk..."
-    echo "SKIP (could not create a mission with a tmux pane)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not create a mission with a tmux pane"
 else
     # A private TMPDIR is what makes the draft file findable, since the command
     # names the file itself. $EDITOR becomes a `cp` of a prefilled file:
@@ -1755,12 +2236,12 @@ else
 fi
 
 echo ""
-echo "--- Per-mission Claude args (--model / --effort) ---"
+echo "--- Per-mission Claude args (one ordered list, KEV-97) ---"
 
-# `agenc mission new` forwards an allowlisted set of Claude CLI flags to the
-# Claude process a mission spawns, stored per-mission as a JSON object in the
-# missions.claude_args column so they survive wrapper restarts, stash-restore
-# and reload without travelling through the tmux resume command string.
+# A mission's Claude flags -- model and effort included -- are whatever follows
+# a "--" separator on `mission new`, stored in order in
+# missions.claude_passthrough_args so they survive wrapper restarts,
+# stash-restore and reload. AgenC has no --model or --effort flag of its own.
 #
 # Every mission below is identified by the short ID its own create output
 # printed. Selecting "the newest row" instead would be unreliable: created_at
@@ -1768,15 +2249,10 @@ echo "--- Per-mission Claude args (--model / --effort) ---"
 
 claude_args_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
 
-# Runs `mission new` with the given args and echoes the short ID it created.
-create_mission_and_echo_short_id() {
-    "${agenc_test}" mission new "$@" 2>&1 | awk '/^Created mission:/{print $3; exit}'
-}
-
-model_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus --model=haiku)
+model_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus -- --model haiku)
 
 total=$((total + 1))
-printf "  %-50s " "mission new --model created a mission..."
+printf "  %-50s " "mission new -- --model created a mission..."
 if [ -n "${model_short_id}" ]; then
     echo "PASS"
     passed=$((passed + 1))
@@ -1785,39 +2261,46 @@ else
     failed=$((failed + 1))
 fi
 
-# The stored shape is a JSON object keyed by flag name, not a positional argv
-# array — that is what keeps adding a new forwarded flag migration-free.
 run_test_output_contains \
-    "mission new --model persists claude_args as keyed JSON" \
-    '"model":"haiku"' \
-    sqlite3 "${claude_args_db_filepath}" "SELECT claude_args FROM missions WHERE short_id='${model_short_id}';"
+    "the model persists in the single ordered list" \
+    '^\["--model","haiku"\]$' \
+    sqlite3 "${claude_args_db_filepath}" "SELECT claude_passthrough_args FROM missions WHERE short_id='${model_short_id}';"
+
+# The second channel is gone from the schema, not merely unused.
+run_test_output_contains \
+    "the missions table has no claude_args column" \
+    "^0$" \
+    sqlite3 "${claude_args_db_filepath}" "SELECT COUNT(*) FROM pragma_table_info('missions') WHERE name='claude_args';"
 
 run_test_output_contains \
     "mission inspect surfaces the per-mission Claude args" \
     "Claude args: --model haiku" \
     "${agenc_test}" mission inspect "${model_short_id}"
 
-# Multiple forwarded flags are emitted in the order ForwardedClaudeFlags
-# declares them, so spawn commands stay stable across runs.
-multi_flag_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus --model=haiku --effort=low)
+multi_flag_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus -- --model haiku --effort low)
 run_test_output_contains \
-    "multiple forwarded flags render in table order" \
+    "multiple Claude flags render in the order given" \
     "Claude args: --model haiku --effort low" \
     "${agenc_test}" mission inspect "${multi_flag_short_id}"
 
-# A mission with no overrides stores NULL and falls through to the
-# defaultModel / claudeArgs config chain.
+# A mission with no args stores NULL and runs on the claudeArgs config chain.
 no_args_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 run_test_output_contains \
-    "mission without Claude args stores no claude_args" \
+    "mission without Claude args stores none" \
     "^$" \
-    sqlite3 "${claude_args_db_filepath}" "SELECT COALESCE(claude_args, '') FROM missions WHERE short_id='${no_args_short_id}';"
+    sqlite3 "${claude_args_db_filepath}" "SELECT COALESCE(claude_passthrough_args, '') FROM missions WHERE short_id='${no_args_short_id}';"
 
-# A Claude flag is not an AgenC flag: only the promoted ones (--model,
-# --effort) are, so anything else written where an AgenC flag goes is a parse
-# error. That is a usage guardrail, not a restriction -- the same flag reaches
-# the mission fine after a "--" separator, which the passthrough section below
-# exercises.
+# --model and --effort are Claude flags now, so writing them where an AgenC flag
+# goes is a parse error like any other Claude flag. The same flags reach the
+# mission fine after "--", which the tests above exercise.
+run_test "mission new rejects --model written as an AgenC flag" \
+    1 \
+    "${agenc_test}" mission new --blank --headless --no-focus --model=haiku
+
+run_test "mission new rejects --effort written as an AgenC flag" \
+    1 \
+    "${agenc_test}" mission new --blank --headless --no-focus --effort=low
+
 run_test "mission new rejects a Claude flag written as an AgenC flag" \
     1 \
     "${agenc_test}" mission new --blank --headless --no-focus --bare
@@ -1827,8 +2310,8 @@ run_test "mission new rejects an unknown flag" \
     "${agenc_test}" mission new --blank --headless --no-focus --bogus=value
 
 # A clone means "another one of these", so the source mission's Claude args
-# carry over — and the CLI says so, since silently inheriting a more expensive
-# model would be a surprise.
+# carry over when nothing follows "--" -- and the CLI says so, since silently
+# inheriting a more expensive model would be a surprise.
 run_test_output_contains \
     "mission new --clone reports inherited Claude args" \
     "Inherited Claude args: --model haiku" \
@@ -1840,39 +2323,93 @@ run_test_output_contains \
     "Claude args: --model haiku" \
     "${agenc_test}" mission inspect "${cloned_short_id}"
 
-# An explicit flag on the clone command outranks what the source carried.
-clone_override_short_id=$(create_mission_and_echo_short_id --clone "${model_short_id}" --headless --no-focus --effort=high)
-run_test_output_contains \
-    "explicit Claude args on a clone replace the source's" \
-    "Claude args: --effort high" \
-    "${agenc_test}" mission inspect "${clone_override_short_id}"
-
-# The assertion the rest of this section cannot make: that the flag reaches the
-# real Claude command line. Poll for the mission's own Claude child, matched on
-# its --settings path, which embeds the mission UUID.
-model_mission_uuid=$(sqlite3 "${claude_args_db_filepath}" "SELECT id FROM missions WHERE short_id='${model_short_id}';")
+# Args after "--" on a clone replace the source's list wholesale -- no merge --
+# and the CLI names what was dropped, so the loss is visible when it happens.
+clone_replace_output=$("${agenc_test}" mission new --clone "${multi_flag_short_id}" --headless --no-focus -- --effort high 2>&1)
 total=$((total + 1))
-printf "  %-50s " "spawned Claude process carries --model..."
-claude_argv=""
-for _ in $(seq 1 20); do
-    claude_argv=$(ps -eo args 2>/dev/null | grep -- "${model_mission_uuid}" | grep "bin/claude" | grep -v grep || true)
-    if [ -n "${claude_argv}" ]; then
-        break
-    fi
-    sleep 1
-done
-if [ -z "${claude_argv}" ]; then
-    # Not a pass and not a failure: this environment never brought a Claude
-    # process up (no credentials, no binary). Say so rather than counting it.
-    echo "SKIP (no Claude process observed for the mission)"
-    skipped=$((skipped + 1))
-elif echo "${claude_argv}" | grep -q -- "--model haiku"; then
+printf "  %-50s " "mission new --clone reports replaced Claude args..."
+if text_matches "${clone_replace_output}" -- "Replaced the source mission's Claude args: --model haiku --effort low"; then
     echo "PASS"
     passed=$((passed + 1))
 else
-    echo "FAIL (Claude argv lacked '--model haiku': ${claude_argv})"
+    echo "FAIL (output: ${clone_replace_output})"
     failed=$((failed + 1))
 fi
+
+clone_override_short_id=$(short_id_from_create_output "${clone_replace_output}")
+run_test_output_contains \
+    "Claude args on a clone replace the source's, not merge" \
+    '^\["--effort","high"\]$' \
+    sqlite3 "${claude_args_db_filepath}" "SELECT claude_passthrough_args FROM missions WHERE short_id='${clone_override_short_id}';"
+
+# The retired defaultModel key is no longer settable; a default model is an
+# ordinary claudeArgs entry.
+run_test "config set defaultModel is refused" \
+    1 \
+    "${agenc_test}" config set defaultModel opus
+
+# Polls for a mission's own Claude child, matched on its --settings path, which
+# embeds the mission UUID, and echoes its argv (empty if none appeared).
+find_mission_claude_argv() {
+    local mission_uuid="${1}"
+    local argv=""
+    for _ in $(seq 1 20); do
+        argv=$(ps -eo args 2>/dev/null | grep -- "${mission_uuid}" | grep "bin/claude" | grep -v grep || true)
+        if [ -n "${argv}" ]; then
+            break
+        fi
+        sleep 1
+    done
+    echo "${argv}"
+}
+
+# Asserts that a mission's spawned Claude argv contains an expected fragment.
+assert_mission_claude_argv_contains() {
+    local test_name="${1}"
+    local mission_uuid="${2}"
+    local expected_fragment="${3}"
+    total=$((total + 1))
+    printf "  %-50s " "${test_name}..."
+    local argv
+    argv=$(find_mission_claude_argv "${mission_uuid}")
+    if [ -z "${argv}" ]; then
+        # Not a pass and not a failure: this environment never brought a Claude
+        # process up (no credentials, no binary). Say so rather than counting it.
+        record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
+    elif text_matches "${argv}" -- "${expected_fragment}"; then
+        echo "PASS"
+        passed=$((passed + 1))
+    else
+        echo "FAIL (Claude argv lacked '${expected_fragment}': ${argv})"
+        failed=$((failed + 1))
+    fi
+}
+
+# The assertion the rest of this section cannot make: that the flag reaches the
+# real Claude command line.
+model_mission_uuid=$(sqlite3 "${claude_args_db_filepath}" "SELECT id FROM missions WHERE short_id='${model_short_id}';")
+assert_mission_claude_argv_contains \
+    "spawned Claude process carries --model" \
+    "${model_mission_uuid}" \
+    "--model haiku"
+
+# A default model is set as config claudeArgs and reaches a mission that names
+# none. Config is read at wrapper start, so the mission is created after the
+# config change; the config is cleared again so later sections see none. The
+# "--" is needed because the value starts with a dash, which Cobra would
+# otherwise read as a flag of `config set`.
+run_test "config set claudeArgs takes a default model" \
+    0 \
+    "${agenc_test}" config set claudeArgs -- "--model,sonnet"
+default_model_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
+default_model_mission_uuid=$(sqlite3 "${claude_args_db_filepath}" "SELECT id FROM missions WHERE short_id='${default_model_short_id}';")
+assert_mission_claude_argv_contains \
+    "config claudeArgs default model reaches the mission" \
+    "${default_model_mission_uuid}" \
+    "--model sonnet"
+run_test "config set claudeArgs clears the default model" \
+    0 \
+    "${agenc_test}" config set claudeArgs ""
 
 echo ""
 echo "--- Per-mission Claude passthrough args (KEV-88) ---"
@@ -1886,8 +2423,7 @@ echo "--- Per-mission Claude passthrough args (KEV-88) ---"
 # --append-system-prompt value actually looks like, and it is what would break
 # if these args ever travelled through a shell instead of through the mission
 # record. "--add-dir" is passed alongside it as a flag AgenC knows nothing
-# about at all, and twice over, since a repeated flag is something the keyed
-# claude_args channel cannot express.
+# about at all, and twice over, since a repeated flag must survive verbatim.
 passthrough_marker="KEV88MARKER"
 passthrough_tail="TAILAFTERNEWLINE"
 passthrough_prompt="${passthrough_marker} don't open \"work\" topics."$'\n'"${passthrough_tail}"
@@ -1907,7 +2443,7 @@ else
 fi
 
 # Stored as a JSON array, not an object: order is meaningful and --add-dir
-# repeats, neither of which the keyed claude_args column can represent.
+# repeats.
 run_test_output_contains \
     "passthrough args persist as a JSON array" \
     '\["--append-system-prompt"' \
@@ -1920,7 +2456,7 @@ run_test_output_contains \
 
 run_test_output_contains \
     "mission inspect surfaces the passthrough args" \
-    "Passthrough: --append-system-prompt" \
+    "Claude args: --append-system-prompt" \
     "${agenc_test}" mission inspect "${passthrough_short_id}"
 
 # The inspect rendering has to stay on one line whatever the value contains:
@@ -1928,32 +2464,26 @@ run_test_output_contains \
 total=$((total + 1))
 printf "  %-50s " "inspect renders a multi-line value on one line..."
 passthrough_inspect_line_count=$("${agenc_test}" mission inspect "${passthrough_short_id}" 2>&1 \
-    | grep -c "^Passthrough: " || true)
+    | grep -c "^Claude args: " || true)
 if [[ "${passthrough_inspect_line_count}" -eq 1 ]]; then
     echo "PASS"
     passed=$((passed + 1))
 else
-    echo "FAIL (expected exactly 1 'Passthrough:' line, got ${passthrough_inspect_line_count})"
+    echo "FAIL (expected exactly 1 'Claude args:' line, got ${passthrough_inspect_line_count})"
     failed=$((failed + 1))
 fi
 
-# A flag set on one mission must not appear on another. The keyed channel and
-# the passthrough channel are also independent of each other.
-no_passthrough_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus --model=haiku)
+# A flag set on one mission must not appear on another.
+no_passthrough_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 run_test_output_contains \
     "a mission created without passthrough args has none" \
     "^$" \
     sqlite3 "${claude_args_db_filepath}" "SELECT COALESCE(claude_passthrough_args, '') FROM missions WHERE short_id='${no_passthrough_short_id}';"
 
-run_test_output_contains \
-    "a passthrough mission carries no keyed Claude args" \
-    "^$" \
-    sqlite3 "${claude_args_db_filepath}" "SELECT COALESCE(claude_args, '') FROM missions WHERE short_id='${passthrough_short_id}';"
-
 # Cloning carries the passthrough list over, and says so.
 run_test_output_contains \
     "mission new --clone reports inherited passthrough args" \
-    "Inherited Claude passthrough: --append-system-prompt" \
+    "Inherited Claude args: --append-system-prompt" \
     "${agenc_test}" mission new --clone "${passthrough_short_id}" --headless --no-focus
 
 # A flag that switches off part of AgenC is passed through anyway -- the caller
@@ -1963,8 +2493,8 @@ total=$((total + 1))
 printf "  %-50s " "passthrough --settings warns without refusing..."
 settings_warning_output=$("${agenc_test}" mission new --blank --headless --no-focus \
     -- --settings '{"env":{"KEV88":"1"}}' 2>&1) || true
-if echo "${settings_warning_output}" | grep -q "Warning: --settings" \
-    && echo "${settings_warning_output}" | grep -q "^Created mission:"; then
+if text_matches "${settings_warning_output}" "Warning: --settings" \
+    && text_matches "${settings_warning_output}" "^Created mission:"; then
     echo "PASS"
     passed=$((passed + 1))
 else
@@ -2034,30 +2564,29 @@ assert_claude_argv_carries_passthrough() {
     if [[ -z "${claude_pid}" ]]; then
         # Not a pass and not a failure: this environment never brought a Claude
         # process up (no credentials, no binary). Say so rather than counting it.
-        echo "SKIP (no Claude process observed for the mission)"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
         return 0
     fi
 
     claude_argv=$(ps -ww -o args= -p "${claude_pid}" 2>/dev/null || true)
-    if ! echo "${claude_argv}" | grep -q -- "--append-system-prompt"; then
+    if ! text_matches "${claude_argv}" -- "--append-system-prompt"; then
         echo "FAIL (Claude argv lacked --append-system-prompt: ${claude_argv})"
         failed=$((failed + 1))
         return 0
     fi
-    if ! echo "${claude_argv}" | grep -q -- "${passthrough_marker}"; then
+    if ! text_matches "${claude_argv}" -- "${passthrough_marker}"; then
         echo "FAIL (Claude argv lacked the value marker: ${claude_argv})"
         failed=$((failed + 1))
         return 0
     fi
     # The fragment that sits after the newline: absent if the value were
     # truncated at the newline on its way to the command line.
-    if ! echo "${claude_argv}" | grep -q -- "${passthrough_tail}"; then
+    if ! text_matches "${claude_argv}" -- "${passthrough_tail}"; then
         echo "FAIL (Claude argv lost the value past its newline: ${claude_argv})"
         failed=$((failed + 1))
         return 0
     fi
-    if ! echo "${claude_argv}" | grep -q -- "--add-dir"; then
+    if ! text_matches "${claude_argv}" -- "--add-dir"; then
         echo "FAIL (Claude argv lacked the flag AgenC has no flag of its own for: ${claude_argv})"
         failed=$((failed + 1))
         return 0
@@ -2085,11 +2614,10 @@ total=$((total + 1))
 printf "  %-50s " "a sibling mission's Claude never sees it..."
 sibling_claude_pid=$(find_mission_claude_pid "${no_passthrough_mission_uuid}")
 if [[ -z "${sibling_claude_pid}" ]]; then
-    echo "SKIP (no Claude process observed for the sibling mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the sibling mission"
 else
     sibling_claude_argv=$(ps -ww -o args= -p "${sibling_claude_pid}" 2>/dev/null || true)
-    if echo "${sibling_claude_argv}" | grep -q -- "${passthrough_marker}"; then
+    if text_matches "${sibling_claude_argv}" -- "${passthrough_marker}"; then
         echo "FAIL (sibling Claude argv carried another mission's value: ${sibling_claude_argv})"
         failed=$((failed + 1))
     else
@@ -2121,11 +2649,10 @@ total=$((total + 1))
 printf "  %-50s " "a trailing variadic flag cannot eat the prompt..."
 eaten_prompt_claude_pid=$(find_mission_claude_pid "${eaten_prompt_mission_uuid}")
 if [[ -z "${eaten_prompt_claude_pid}" ]]; then
-    echo "SKIP (no Claude process observed for the mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
 else
     eaten_prompt_argv=$(ps -ww -o args= -p "${eaten_prompt_claude_pid}" 2>/dev/null || true)
-    if echo "${eaten_prompt_argv}" | grep -q -- "-- ${prompt_marker}"; then
+    if text_matches "${eaten_prompt_argv}" -- "-- ${prompt_marker}"; then
         echo "PASS"
         passed=$((passed + 1))
     else
@@ -2233,15 +2760,9 @@ run_test_output_contains \
     "^$" \
     sqlite3 "${claude_args_db_filepath}" "SELECT COALESCE(claude_env, '') FROM missions WHERE short_id='${env_clone_short_id}';"
 
-total=$((total + 1))
-printf "  %-50s " "a clone shows no Environment line at all..."
-if "${agenc_test}" mission inspect "${env_clone_short_id}" 2>&1 | grep -q "^Environment: "; then
-    echo "FAIL (the clone inherited an environment it was not given)"
-    failed=$((failed + 1))
-else
-    echo "PASS"
-    passed=$((passed + 1))
-fi
+run_test_output_lacks "a clone shows no Environment line at all" \
+    "^Environment: " \
+    "${agenc_test}" mission inspect "${env_clone_short_id}"
 
 # ...but a clone given one explicitly does get it: not inheriting is about what
 # travels silently, not about the flag working differently on a clone.
@@ -2270,8 +2791,7 @@ if [[ ! -f "${env_op_settings_filepath}" || ! -f "${no_env_op_settings_filepath}
     # The wrapper writes this file on every spawn, so an absent one means no
     # spawn happened in this environment (no credentials, no binary). Say so
     # rather than counting it.
-    echo "SKIP (no operational settings file written for one of the missions)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no operational settings file written for one of the missions"
 else
     env_op_settings_normalized=$(sed "s|${env_mission_uuid}|MISSION_UUID|g" "${env_op_settings_filepath}")
     no_env_op_settings_normalized=$(sed "s|${no_env_mission_uuid}|MISSION_UUID|g" "${no_env_op_settings_filepath}")
@@ -2292,8 +2812,7 @@ fi
 total=$((total + 1))
 printf "  %-50s " "the marker never reaches the overlay file..."
 if [[ ! -f "${env_op_settings_filepath}" ]]; then
-    echo "SKIP (no operational settings file written for the mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no operational settings file written for the mission"
 elif grep -q "${env_marker}" "${env_op_settings_filepath}"; then
     echo "FAIL (the mission environment leaked into AgenC's operational settings)"
     failed=$((failed + 1))
@@ -2326,18 +2845,16 @@ assert_claude_env_carries_marker() {
 
     claude_pid=$(find_mission_claude_pid "${mission_uuid}")
     if [[ -z "${claude_pid}" ]]; then
-        echo "SKIP (no Claude process observed for the mission)"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
         return 0
     fi
 
     claude_env=$(ps -Eww -o command= -p "${claude_pid}" 2>/dev/null || true)
     if [[ -z "${claude_env}" ]]; then
-        echo "SKIP (could not read the Claude process environment)"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not read the Claude process environment"
         return 0
     fi
-    if echo "${claude_env}" | grep -q -- "REFLECTION_SESSION=${env_marker}"; then
+    if text_matches "${claude_env}" -- "REFLECTION_SESSION=${env_marker}"; then
         echo "PASS"
         passed=$((passed + 1))
     else
@@ -2364,14 +2881,12 @@ total=$((total + 1))
 printf "  %-50s " "a sibling mission's Claude never sees it..."
 env_sibling_claude_pid=$(find_mission_claude_pid "${no_env_mission_uuid}")
 if [[ -z "${env_sibling_claude_pid}" ]]; then
-    echo "SKIP (no Claude process observed for the sibling mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the sibling mission"
 else
     env_sibling_claude_env=$(ps -Eww -o command= -p "${env_sibling_claude_pid}" 2>/dev/null || true)
     if [[ -z "${env_sibling_claude_env}" ]]; then
-        echo "SKIP (could not read the sibling Claude process environment)"
-        skipped=$((skipped + 1))
-    elif echo "${env_sibling_claude_env}" | grep -q -- "${env_marker}"; then
+        record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not read the sibling Claude process environment"
+    elif text_matches "${env_sibling_claude_env}" -- "${env_marker}"; then
         echo "FAIL (sibling Claude carried another mission's marker: ${env_sibling_claude_env})"
         failed=$((failed + 1))
     else
@@ -2441,13 +2956,11 @@ total=$((total + 1))
 printf "  %-50s " "the environment's own CLAUDE_CONFIG_DIR survives..."
 configdir_claude_pid=$(find_mission_claude_pid "${env_mission_uuid}")
 if [[ -z "${configdir_claude_pid}" ]]; then
-    echo "SKIP (no Claude process observed for the mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
 else
     configdir_claude_env=$(ps -Eww -o command= -p "${configdir_claude_pid}" 2>/dev/null || true)
     if [[ -z "${configdir_claude_env}" ]]; then
-        echo "SKIP (could not read the Claude process environment)"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not read the Claude process environment"
     else
         configdir_resolved=$(echo "${configdir_claude_env}" \
             | tr ' ' '\n' \
@@ -2516,13 +3029,11 @@ total=$((total + 1))
 printf "  %-50s " "a hand-edited protected value never reaches Claude..."
 handedited_claude_pid=$(find_mission_claude_pid "${handedited_mission_uuid}")
 if [[ -z "${handedited_claude_pid}" ]]; then
-    echo "SKIP (no Claude process observed for the mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
 else
     handedited_claude_env=$(ps -Eww -o command= -p "${handedited_claude_pid}" 2>/dev/null || true)
     if [[ -z "${handedited_claude_env}" ]]; then
-        echo "SKIP (could not read the Claude process environment)"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "could not read the Claude process environment"
     else
         # "|| true" because absent is a legitimate PASS here: after the drop,
         # AgenC re-applies this variable only if it has one of its own, and on
@@ -2563,11 +3074,10 @@ total=$((total + 1))
 printf "  %-50s " "the overlay is still delivered to an --env Claude..."
 env_overlay_claude_pid=$(find_mission_claude_pid "${env_mission_uuid}")
 if [[ -z "${env_overlay_claude_pid}" ]]; then
-    echo "SKIP (no Claude process observed for the mission)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NO_CLAUDE}" "no Claude process observed for the mission"
 else
     env_overlay_argv=$(ps -ww -o args= -p "${env_overlay_claude_pid}" 2>/dev/null || true)
-    if echo "${env_overlay_argv}" | grep -q -- "--settings ${env_op_settings_filepath}"; then
+    if text_matches "${env_overlay_argv}" -- "--settings ${env_op_settings_filepath}"; then
         echo "PASS"
         passed=$((passed + 1))
     else
@@ -2635,23 +3145,21 @@ if [ -n "${model_short_id}" ]; then
 else
     total=$((total + 1))
     printf "  %-50s " "mission inspect emits no ANSI..."
-    echo "SKIP (no mission short ID available)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "no mission short ID available"
 fi
 
 # Inspecting a mission that has no passthrough args never renders the
-# Passthrough line, so the check above proves nothing about it. Pin it against
+# Claude args line, so the check above proves nothing about it. Pin it against
 # a mission that does, and require the line in the output so the assertion
 # cannot pass by inspecting an empty state.
 if [ -n "${passthrough_short_id}" ]; then
     run_test_output_has_no_ansi "mission inspect with passthrough args emits no ANSI" \
-        "Passthrough: " \
+        "Claude args: " \
         "${agenc_test}" mission inspect "${passthrough_short_id}"
 else
     total=$((total + 1))
     printf "  %-50s " "mission inspect with passthrough args emits no ANSI..."
-    echo "SKIP (no passthrough mission short ID available)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "no passthrough mission short ID available"
 fi
 
 # Same reasoning for the Environment line: a mission with no environment never
@@ -2665,8 +3173,7 @@ if [ -n "${env_short_id}" ]; then
 else
     total=$((total + 1))
     printf "  %-50s " "mission inspect with a mission environment emits no ANSI..."
-    echo "SKIP (no --env mission short ID available)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "no --env mission short ID available"
 fi
 
 echo ""
@@ -2756,14 +3263,23 @@ printf "  %-50s " "a cron planted mid-spell earns no note..."
 quiet_notification_ids="$("${agenc_test}" notification ls --all 2>/dev/null | grep 'cron\.quiet' | awk '{print $1}' || true)"
 mid_spell_mentions=0
 inspected_notifications=0
+unreadable_notifications=""
 for notification_id in ${quiet_notification_ids}; do
     inspected_notifications=$((inspected_notifications + 1))
-    if "${agenc_test}" notification show "${notification_id}" 2>/dev/null | grep -q 'fresh-fixture'; then
+    mid_spell_match_status=0
+    command_output_matches 'fresh-fixture' \
+        "${agenc_test}" notification show "${notification_id}" || mid_spell_match_status=$?
+    if [ "${mid_spell_match_status}" -eq 0 ]; then
         mid_spell_mentions=$((mid_spell_mentions + 1))
+    elif [ "${mid_spell_match_status}" -eq 2 ]; then
+        unreadable_notifications="${unreadable_notifications} ${notification_id}(exit ${last_command_exit})"
     fi
 done
 if [ "${inspected_notifications}" = "0" ]; then
     echo "FAIL (no cron.quiet notification exists, so this check inspected nothing)"
+    failed=$((failed + 1))
+elif [ -n "${unreadable_notifications}" ]; then
+    echo "FAIL (notification show failed for:${unreadable_notifications}, so their bodies went unread)"
     failed=$((failed + 1))
 elif [ "${mid_spell_mentions}" = "0" ]; then
     echo "PASS"
@@ -2790,8 +3306,7 @@ run_test "config cron rm removes the mid-spell fixture" \
 for uncoverable in "mission peers" "mission search"; do
     total=$((total + 1))
     printf "  %-50s " "${uncoverable} emits no ANSI..."
-    echo "SKIP (cannot populate rows in the test environment)"
-    skipped=$((skipped + 1))
+    record_skip "${SKIP_CLASS_NEEDS_CONVERSATION}" "cannot populate rows in the test environment"
 done
 
 echo "--- StopFailure ends a turn, but only the main agent's (requires server + wrapper socket) ---"
@@ -2810,8 +3325,7 @@ echo "--- StopFailure ends a turn, but only the main agent's (requires server + 
 # No backdating and no reaping in this section: it is about what the wrapper
 # reports, not about what the server does with it.
 
-stopfailure_mission_short_id=$("${agenc_test}" mission new --blank --headless --no-focus 2>&1 \
-    | awk '/^Created mission:/{print $3; exit}')
+stopfailure_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 stopfailure_mission_uuid=""
 if [ -n "${stopfailure_mission_short_id}" ]; then
     stopfailure_mission_uuid=$(sqlite3 "${repo_dirpath}/_test-env/database.sqlite" \
@@ -2825,8 +3339,9 @@ fi
 # The skip carries the observed status, because "no wrapper state" has more
 # than one cause and the message is the only clue the next reader gets. A
 # socket path over the macOS 104-byte limit leaves the wrapper alive but
-# unbindable (KEV-72) — but that is not the only way to land here, and a run
-# from a short path can still skip, so do not assume the path is the problem.
+# unbindable (KEV-72). The other cause that once produced this skip on short
+# paths was the check itself, not the environment: a pipe into `grep -q`
+# (KEV-77, see text_matches).
 stopfailure_state_observable="no"
 stopfailure_observed_status=""
 if [ -n "${stopfailure_mission_uuid}" ]; then
@@ -2850,58 +3365,15 @@ if [ "${stopfailure_state_observable}" != "yes" ]; then
         "StopFailure from the main agent ends the turn"; do
         total=$((total + 1))
         printf "  %-50s " "${stopfailure_uncoverable}..."
-        echo "SKIP (no wrapper state: mission=${stopfailure_mission_short_id:-none}, saw '${stopfailure_observed_status:-<no status line>}', wanted BUSY)"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_NO_WRAPPER_STATE}" "no wrapper state: mission=${stopfailure_mission_short_id:-none}, saw '${stopfailure_observed_status:-<no status line>}', wanted BUSY" "${stopfailure_uncoverable}"
     done
 else
-    # Every state read below polls instead of sampling once. The server asks
-    # the wrapper for its state over a socket with a 500ms budget
-    # (wrapperQueryTimeout), tuned for `mission ls` being interactive; under
-    # the load this suite generates that query times out, claude_state comes
-    # back nil and `mission inspect` falls back to RUNNING. A single sample
-    # therefore reports a failure that says nothing about the state machine.
+    # Every state read below polls through await_mission_status rather than
+    # sampling once; its comment says why. The subagent case is the shape
+    # polling cannot prove on its own -- the mission is already BUSY -- which
+    # is why it leans on the wrapper's own decision record in the log and
+    # treats the status check as corroboration rather than as the test.
     stopfailure_wrapper_log_filepath="${repo_dirpath}/_test-env/missions/${stopfailure_mission_uuid}/wrapper.log"
-
-    # Poll `mission inspect` until it reports the wanted status, or give up.
-    # Returns 0 on match.
-    #
-    # Polling makes an assertion meaningful only when the status is CHANGING
-    # to the wanted value. Asserting a status the mission already holds proves
-    # nothing — the first sample returns immediately whether or not the event
-    # under test did anything. The subagent case below is exactly that shape,
-    # which is why it leans on the wrapper's own decision record in the log
-    # and treats the status check as corroboration rather than as the test.
-    #
-    # `grep -E ... >/dev/null`, never `grep -q`, and the reason is specific
-    # enough to be worth stating because it is invisible at a glance.
-    #
-    # `mission inspect` prints 10 lines with Status on line 3. `grep -q` exits
-    # the instant it matches line 3, while the Go producer is still writing
-    # the remaining 7 — those writes hit a closed pipe, and a Go program
-    # killed by SIGPIPE on stdout exits 141. This script runs under
-    # `set -o pipefail`, so that 141 becomes the pipeline's status and a
-    # successful match is reported as a failed test. Measured here as
-    # deterministic, 10 runs out of 10, with `PIPESTATUS=141 0` naming the
-    # producer as the one that died and grep as having matched.
-    #
-    # It needs all three: an early match, a producer still writing after it,
-    # and pipefail. Drop any one and it returns 0 — which is why the same
-    # line typed into an interactive shell (no pipefail) succeeds, and why
-    # this is easy to "disprove" by testing it the wrong way. Without -q,
-    # grep drains the input, the producer finishes, and the status is grep's.
-    await_mission_status() {
-        local uuid="${1}"
-        local wanted="${2}"
-        local deadline=$((SECONDS + 20))
-        while [ "${SECONDS}" -lt "${deadline}" ]; do
-            if "${agenc_test}" mission inspect "${uuid}" 2>&1 \
-                | grep -E "^Status:[[:space:]]+${wanted}([[:space:]]|$)" >/dev/null; then
-                return 0
-            fi
-            sleep 2
-        done
-        return 1
-    }
 
     # A subagent died. The main agent is still working, so the mission must
     # stay busy — marking it idle here is the bug KEV-70 fixed, re-introduced.
@@ -3044,47 +3516,104 @@ echo "--- Idle timeout spares a working mission (requires server + wrapper socke
 # later section depends on.
 
 idle_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
-idle_mission_short_id=$("${agenc_test}" mission new --blank --headless --no-focus 2>&1 \
-    | awk '/^Created mission:/{print $3; exit}')
+idle_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 idle_mission_uuid=""
 if [ -n "${idle_mission_short_id}" ]; then
     idle_mission_uuid=$(sqlite3 "${idle_db_filepath}" \
         "SELECT id FROM missions WHERE id LIKE '${idle_mission_short_id}%';" 2>/dev/null || echo "")
 fi
 
+# Can this environment report a Claude state at all? The wrapper serves its
+# state over a unix socket inside the mission directory, and macOS caps socket
+# paths at 104 bytes — which a deep checkout (an AgenC mission clone, for one)
+# overruns, leaving the wrapper alive but socket-less and every state nil
+# (KEV-72). In that case there is no veto to observe, so skip loudly rather than
+# fail. A probe whose own `mission inspect` died is not that case: it is a
+# broken check, and it fails rather than skips.
+#
+# Until KEV-77 this probe piped `mission inspect` into `grep -q`, which made it
+# false in every environment (see text_matches), so both assertions below
+# skipped everywhere and the reaper's busy veto had no end-to-end coverage.
+#
+# The mission must be BUSY before it is backdated, never after (KEV-949). Once
+# backdated it is eligible for reaping, and the test environment scans every 10
+# seconds; a scan that lands before the wrapper reports busy reaps it legitimately
+# — the wrapper says idle, or nothing at all — and the probe then sees STOPPED
+# and skips as if this environment had no wrapper state. Two things open that
+# window: `mission new` returns before the wrapper's socket is listening, and
+# `mission send claude-update` exits 0 even when it reached no wrapper (it is a
+# hook, and a hook must never fail Claude), so a prompt sent too early is lost
+# without a trace. Hence the resend on every poll, and the backdate only after
+# BUSY is seen: until then the mission is minutes old and no scan can touch it.
+idle_state_observable="no"
+idle_probe_died="no"
+if [ -n "${idle_mission_uuid}" ]; then
+    idle_probe_deadline=$((SECONDS + 20))
+    while [ "${SECONDS}" -lt "${idle_probe_deadline}" ]; do
+        "${agenc_test}" mission send claude-update "${idle_mission_uuid}" UserPromptSubmit >/dev/null 2>&1 || true
+        if command_output_matches "^Status:[[:space:]]+BUSY([[:space:]]|$)" \
+            "${agenc_test}" mission inspect "${idle_mission_uuid}"; then
+            idle_state_observable="yes"
+            break
+        fi
+        sleep 2
+    done
+    if [ "${idle_state_observable}" != "yes" ] && [ "${last_command_exit:-0}" -ne 0 ]; then
+        idle_probe_died="yes"
+    fi
+fi
+
 # Backdate the mission past the 30-minute threshold. A blank mission has no
 # JSONL log yet, so missionIdleDuration falls back to created_at — that is the
 # clock to move. The busy timeout matters: the server holds this database open
 # and it is not in WAL mode, so a bare write can lose a race to SQLITE_BUSY.
-idle_backdated="no"
-if [ -n "${idle_mission_uuid}" ]; then
-    if sqlite3 -cmd ".timeout 5000" "${idle_db_filepath}" \
+# A failed write is a broken check, not a missing wrapper socket, so it fails
+# rather than skipping under the no-wrapper-state class.
+idle_backdate_died="no"
+if [ "${idle_state_observable}" = "yes" ]; then
+    if ! sqlite3 -cmd ".timeout 5000" "${idle_db_filepath}" \
         "UPDATE missions SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-40 minutes') WHERE id = '${idle_mission_uuid}';" 2>/dev/null; then
-        idle_backdated="yes"
+        idle_backdate_died="yes"
     fi
 fi
 
-# Can this environment report a Claude state at all? The wrapper serves its
-# state over a unix socket inside the mission directory, and macOS caps socket
-# paths at 104 bytes — which a deep checkout (an AgenC mission clone, for one)
-# overruns, leaving the wrapper alive but socket-less and every state nil. In
-# that case there is no veto to observe, so skip loudly rather than fail.
-idle_state_observable="no"
-if [ -n "${idle_mission_uuid}" ] && [ "${idle_backdated}" = "yes" ]; then
-    "${agenc_test}" mission send claude-update "${idle_mission_uuid}" UserPromptSubmit >/dev/null 2>&1 || true
-    sleep 2
-    if "${agenc_test}" mission inspect "${idle_mission_uuid}" 2>&1 | grep -qE "^Status:[[:space:]]+BUSY"; then
-        idle_state_observable="yes"
-    fi
-fi
+# What the server and the wrapper recorded about this mission. Printed under any
+# outcome other than a pass, so a failure or skip here diagnoses itself rather
+# than needing a re-run to reproduce: the server logs every reap with its
+# verdict, and the wrapper logs every claude_update it received.
+print_idle_mission_logs() {
+    local server_log_filepath="${repo_dirpath}/_test-env/server/server.log"
+    local wrapper_log_filepath="${repo_dirpath}/_test-env/missions/${idle_mission_uuid}/wrapper.log"
+    echo "    Server log for ${idle_mission_short_id:-none}:"
+    grep -F "${idle_mission_short_id:-none}" "${server_log_filepath}" 2>/dev/null | tail -5 | sed 's/^/      /' || true
+    echo "    Wrapper claude_update log:"
+    grep -F "claude_update" "${wrapper_log_filepath}" 2>/dev/null | tail -5 | sed 's/^/      /' || true
+}
 
-if [ "${idle_state_observable}" != "yes" ]; then
+if [ "${idle_probe_died}" = "yes" ]; then
+    for idle_unprobed in "idle timeout spares a busy mission" "idle timeout still reaps an idle mission"; do
+        total=$((total + 1))
+        printf "  %-50s " "${idle_unprobed}..."
+        echo "FAIL (the state probe itself died: mission inspect exited ${last_command_exit}, mission=${idle_mission_short_id})"
+        failed=$((failed + 1))
+    done
+    print_idle_mission_logs
+elif [ "${idle_backdate_died}" = "yes" ]; then
+    for idle_unbackdated in "idle timeout spares a busy mission" "idle timeout still reaps an idle mission"; do
+        total=$((total + 1))
+        printf "  %-50s " "${idle_unbackdated}..."
+        echo "FAIL (could not backdate the mission in ${idle_db_filepath}, mission=${idle_mission_short_id})"
+        failed=$((failed + 1))
+    done
+elif [ "${idle_state_observable}" != "yes" ]; then
+    idle_observed_status="$("${agenc_test}" mission inspect "${idle_mission_uuid:-none}" 2>&1 \
+        | grep -E "^Status:" | head -1 | tr -s ' ' || true)"
     for idle_uncoverable in "idle timeout spares a busy mission" "idle timeout still reaps an idle mission"; do
         total=$((total + 1))
         printf "  %-50s " "${idle_uncoverable}..."
-        echo "SKIP (no wrapper state in this environment: backdated=${idle_backdated}, mission=${idle_mission_short_id:-none})"
-        skipped=$((skipped + 1))
+        record_skip "${SKIP_CLASS_NO_WRAPPER_STATE}" "no wrapper state in this environment: mission=${idle_mission_short_id:-none}, saw '${idle_observed_status:-<no status line>}', wanted BUSY" "${idle_uncoverable}"
     done
+    print_idle_mission_logs
 else
     # One fixed wait, not a poll. A poll that finds BUSY immediately proves
     # nothing about what the loop would have done; the mission has to survive a
@@ -3093,14 +3622,17 @@ else
     # two scans with margin.
     sleep 25
 
+    # Polling cannot fake a pass here: a reaped mission reads STOPPED and never
+    # returns to BUSY on its own.
     total=$((total + 1))
     printf "  %-50s " "idle timeout spares a busy mission..."
-    if "${agenc_test}" mission inspect "${idle_mission_uuid}" 2>&1 | grep -qE "^Status:[[:space:]]+BUSY"; then
+    if await_mission_status "${idle_mission_uuid}" "BUSY"; then
         echo "PASS"
         passed=$((passed + 1))
     else
         echo "FAIL (a mission reporting busy was stopped despite being past the idle threshold)"
         echo "    Last output: $("${agenc_test}" mission inspect "${idle_mission_uuid}" 2>&1 | grep -E "^Status:")"
+        print_idle_mission_logs
         failed=$((failed + 1))
     fi
 
@@ -3109,13 +3641,169 @@ else
     # actually took effect.
     "${agenc_test}" mission send claude-update "${idle_mission_uuid}" Stop >/dev/null 2>&1 || true
 
+    idle_failed_before_reap="${failed}"
     run_test_eventually_output_contains "idle timeout still reaps an idle mission" \
         "^Status:[[:space:]]+STOPPED" \
         60 \
         "${agenc_test}" mission inspect "${idle_mission_uuid}"
+    if [ "${failed}" -ne "${idle_failed_before_reap}" ]; then
+        print_idle_mission_logs
+    fi
 fi
 
 echo ""
+
+echo ""
+echo "--- Throwaway environments do not leak processes (KEV-79) ---"
+
+# Removing an agenc directory used to strand everything running against it:
+# every mission's wrapper and its Claude child, and the server, kept running
+# with nothing left to stop them. One evening of wrapper-state verification
+# measured 190 orphans holding 7.2 GB. Each process must now notice and exit.
+
+# Polls until a PID is gone. Returns non-zero if it is still alive at the
+# deadline.
+wait_for_pid_exit() {
+    local pid="${1}"
+    local timeout_seconds="${2}"
+    local deadline=$((SECONDS + timeout_seconds))
+    while [ "${SECONDS}" -lt "${deadline}" ]; do
+        if ! kill -0 "${pid}" 2>/dev/null; then
+            return 0
+        fi
+        sleep 1
+    done
+    ! kill -0 "${pid}" 2>/dev/null
+}
+
+# Removes a directory that a live process may still be writing into, which is
+# exactly what these fixtures do on purpose. rm -rf lists a directory, deletes
+# what it listed, then removes the directory; a file the process creates in
+# between makes that last step fail with "Directory not empty", and under
+# `set -e` that alone used to end the whole suite (KEV-438). Repeating the
+# removal clears whatever arrived since. It never fails the suite: whether the
+# process notices the removal and exits is what the checks after it judge, so a
+# process that should have been reaped and was not still fails them.
+remove_dirpath_under_live_writer() {
+    local dirpath="${1}"
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        if rm -rf "${dirpath}" 2>/dev/null && [ ! -e "${dirpath}" ]; then
+            if [ "${attempt}" -gt 1 ]; then
+                echo "  (note: removing ${dirpath} took ${attempt} attempts; something was still writing into it)"
+            fi
+            return 0
+        fi
+        sleep 0.2
+    done
+    echo "  (warning: ${dirpath} still exists after ${attempt} removal attempts; what remains:)"
+    # Under pipefail, find exiting non-zero (the path vanished, or SIGPIPE
+    # once head has its 20 lines) would otherwise end the suite here.
+    find "${dirpath}" 2>/dev/null | head -20 | sed 's/^/    /' || true
+    return 0
+}
+
+# A wrapper checks its mission directory on every 10-second heartbeat, then
+# gives Claude up to 10 seconds to exit on SIGTERM. 40 seconds covers both with
+# margin.
+orphan_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+orphan_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
+orphan_mission_uuid=""
+if [ -n "${orphan_mission_short_id}" ]; then
+    orphan_mission_uuid=$(sqlite3 "${orphan_db_filepath}" \
+        "SELECT id FROM missions WHERE id LIKE '${orphan_mission_short_id}%';" 2>/dev/null || echo "")
+fi
+orphan_mission_dirpath="${repo_dirpath}/_test-env/missions/${orphan_mission_uuid}"
+
+orphan_wrapper_pid=""
+orphan_claude_pid=""
+if [ -n "${orphan_mission_uuid}" ]; then
+    orphan_claude_pid="$(find_mission_claude_pid "${orphan_mission_uuid}" || true)"
+    orphan_wrapper_pid="$(cat "${orphan_mission_dirpath}/pid" 2>/dev/null || true)"
+fi
+
+# Without a live Claude there is nothing to leak, so skip loudly like the other
+# sections that need one, rather than fail on a machine with no Claude.
+if [ -z "${orphan_wrapper_pid}" ] || [ -z "${orphan_claude_pid}" ]; then
+    for orphan_uncoverable in "wrapper exits when its mission dir is removed" "its Claude child exits with it"; do
+        total=$((total + 1))
+        printf "  %-50s " "${orphan_uncoverable}..."
+        record_skip "${SKIP_CLASS_NO_CLAUDE}" "no live wrapper and Claude: mission=${orphan_mission_short_id:-none} wrapper=${orphan_wrapper_pid:-none} claude=${orphan_claude_pid:-none}" "${orphan_uncoverable}"
+    done
+else
+    remove_dirpath_under_live_writer "${orphan_mission_dirpath}"
+
+    total=$((total + 1))
+    printf "  %-50s " "wrapper exits when its mission dir is removed..."
+    if wait_for_pid_exit "${orphan_wrapper_pid}" 40; then
+        echo "PASS"
+        passed=$((passed + 1))
+    else
+        echo "FAIL (wrapper PID ${orphan_wrapper_pid} still running 40s after its mission directory was removed)"
+        failed=$((failed + 1))
+    fi
+
+    # Checked separately because the Claude child is the expensive half of the
+    # leak: a wrapper that exited without stopping it would still pass above.
+    total=$((total + 1))
+    printf "  %-50s " "its Claude child exits with it..."
+    if wait_for_pid_exit "${orphan_claude_pid}" 5; then
+        echo "PASS"
+        passed=$((passed + 1))
+    else
+        echo "FAIL (Claude PID ${orphan_claude_pid} outlived its wrapper)"
+        failed=$((failed + 1))
+    fi
+fi
+# Drop the mission's record so later sections do not list a mission whose
+# directory no longer exists.
+if [ -n "${orphan_mission_uuid}" ]; then
+    "${agenc_test}" mission rm "${orphan_mission_uuid}" >/dev/null 2>&1 || true
+fi
+
+# A test-environment server checks its agenc directory every 15 seconds. It runs
+# in its own short-path environment, and in an empty tmux universe so it cannot
+# leave a pool session in the developer's tmux server: with no tmux server to
+# use, the server logs a warning and runs without a pool session (KEV-168).
+orphan_server_env_dirpath="$(mktemp -d /tmp/agenc-e2e-orphan.XXXXXX)"
+orphan_server_tmux_dirpath="$(mktemp -d /tmp/agenc-e2e-orphtmux.XXXXXX)"
+mkdir -p "${orphan_server_env_dirpath}/config" "${orphan_server_env_dirpath}/claude-config"
+git -C "${orphan_server_env_dirpath}/config" init --quiet
+
+# CLAUDE_CONFIG_DIR is pointed inside the throwaway too, as agenc-test does, so
+# the server's boot-time trust reconcile never reads the real ~/.claude.json.
+env -u TMUX TMUX_TMPDIR="${orphan_server_tmux_dirpath}" \
+    AGENC_DIRPATH="${orphan_server_env_dirpath}" AGENC_TEST_ENV=1 \
+    CLAUDE_CONFIG_DIR="${orphan_server_env_dirpath}/claude-config" \
+    "${repo_dirpath}/_build/agenc" server start >/dev/null 2>&1 || true
+orphan_server_pid="$(cat "${orphan_server_env_dirpath}/server/server.pid" 2>/dev/null || true)"
+
+total=$((total + 1))
+if [ -z "${orphan_server_pid}" ] || ! kill -0 "${orphan_server_pid}" 2>/dev/null; then
+    printf "  %-50s " "test-env server exits when its agenc dir is removed..."
+    echo "FAIL (the throwaway server never started: pid=${orphan_server_pid:-none})"
+    failed=$((failed + 1))
+else
+    # `server start` returns once the server answers /health, and the server's
+    # keybindings writer creates tmux-keybindings.conf at this directory's root
+    # just after: 0.1-20 ms later in every traced run on a macOS runner
+    # (KEV-438). This removal can race that write.
+    remove_dirpath_under_live_writer "${orphan_server_env_dirpath}"
+    printf "  %-50s " "test-env server exits when its agenc dir is removed..."
+    if wait_for_pid_exit "${orphan_server_pid}" 40; then
+        echo "PASS"
+        passed=$((passed + 1))
+    else
+        echo "FAIL (server PID ${orphan_server_pid} still running 40s after its agenc directory was removed)"
+        failed=$((failed + 1))
+        # Scoped to the PID read from this environment's own PID file, so this
+        # cannot touch any other server.
+        kill "${orphan_server_pid}" 2>/dev/null || true
+        wait_for_pid_exit "${orphan_server_pid}" 10 || true
+    fi
+fi
+remove_dirpath_under_live_writer "${orphan_server_env_dirpath}"
+remove_dirpath_under_live_writer "${orphan_server_tmux_dirpath}"
 
 echo ""
 echo "--- AgenC refuses to create the tmux server (KEV-168) ---"
@@ -3155,13 +3843,8 @@ tmux_in_guard_universe() {
     env -u TMUX TMUX_TMPDIR="${tmux_guard_socket_dirpath}" tmux "$@"
 }
 
-# Substring checks here use bash pattern matching rather than a pipe into
-# `grep -q`, which is unsafe under this script's `set -o pipefail`: grep exits
-# the moment it matches, the upstream command dies of SIGPIPE, and pipefail
-# reports the pipeline as failed even though the pattern was found. The bug
-# only appears once the output is long enough that the writer has not finished
-# first, so it reads as a flaky test rather than a broken assertion -- measured
-# at 141 for a long input matching on its first line.
+# Substring checks here use bash pattern matching on captured output, which is
+# as safe as text_matches; never a pipe into `grep -q` (see text_matches).
 #
 # Both halves of the assertion matter and they fail independently: the command
 # has to refuse WITH AN EXPLANATION (a bare non-zero exit teaches the user
@@ -3369,6 +4052,40 @@ else
 fi
 echo "=========================================="
 
+# Skips by class, so a green run states what it did not exercise. Mirrored to
+# the GitHub Actions job summary when running there.
+environment_skip_count=0
+if [ "${skipped}" -gt 0 ]; then
+    skip_report="Skipped checks by class (${skipped} total):"$'\n'
+    if [ -n "${known_skips_taken}" ]; then
+        skip_report="${skip_report}  known, listed in E2E_KNOWN_SKIPS:"$'\n'
+        while IFS= read -r known_skip_name; do
+            skip_report="${skip_report}    - ${known_skip_name}"$'\n'
+        done <<< "${known_skips_taken%$'\n'}"
+    fi
+    for skip_class in ${SKIP_CLASSES}; do
+        class_count=$(printf '%s' "${skip_classes_seen}" | grep -cxF -- "${skip_class}" || true)
+        if [ "${class_count}" -eq 0 ]; then
+            continue
+        fi
+        skip_report="${skip_report}  ${class_count} x ${skip_class}: $(describe_skip_class "${skip_class}")"$'\n'
+        if [ "${skip_class}" != "${SKIP_CLASS_NEEDS_CONVERSATION}" ]; then
+            environment_skip_count=$((environment_skip_count + class_count))
+        fi
+    done
+    echo ""
+    printf '%s' "${skip_report}"
+    echo "  (grep this log for 'SKIP \[' to see which checks.)"
+    if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+        {
+            echo "### E2E: ${passed}/${total} passed, ${failed} failed, ${skipped} skipped"
+            echo '```'
+            printf '%s' "${skip_report}"
+            echo '```'
+        } >> "${GITHUB_STEP_SUMMARY}"
+    fi
+fi
+
 # Counter coherence: every test that incremented 'total' must land in exactly
 # one outcome bucket. A SKIP (or any outcome) path that forgets its counter
 # silently inflates the denominator — the exact bug behind bead agenc-uhie —
@@ -3382,5 +4099,31 @@ if [ "${accounted}" -ne "${total}" ]; then
 fi
 
 if [ "${failed}" -gt 0 ]; then
+    exit 1
+fi
+
+# A known skip that no longer skips is stale: its defect is fixed, and leaving
+# the entry would excuse a future regression of the same check.
+stale_known_skips=""
+while IFS= read -r known_skip_name; do
+    if [ -z "${known_skip_name}" ]; then
+        continue
+    fi
+    if ! printf '%s' "${known_skips_taken}" | grep -xF -- "${known_skip_name}" >/dev/null; then
+        stale_known_skips="${stale_known_skips}    - ${known_skip_name}"$'\n'
+    fi
+done <<< "${E2E_KNOWN_SKIPS:-}"
+if [ -n "${stale_known_skips}" ]; then
+    echo ""
+    echo "E2E_KNOWN_SKIPS lists checks that did not skip. Delete them from the list (.github/workflows/e2e.yml):"
+    printf '%s' "${stale_known_skips}"
+    echo "Only once the defect the workflow cites for each is fixed: a defect that is a race (KEV-77's SIGPIPE) can let one run through, and that is not a fix."
+    exit 1
+fi
+
+if [ "${E2E_FAIL_ON_ENVIRONMENT_SKIP:-0}" = "1" ] && [ "${environment_skip_count}" -gt 0 ]; then
+    echo ""
+    echo "E2E_FAIL_ON_ENVIRONMENT_SKIP is set and ${environment_skip_count} check(s) skipped for a reason other than ${SKIP_CLASS_NEEDS_CONVERSATION}."
+    echo "This environment was expected to run them; see the classes above."
     exit 1
 fi

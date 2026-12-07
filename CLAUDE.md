@@ -160,13 +160,16 @@ E2E tests live in `scripts/e2e-test.sh` and run via `make e2e`. The `make e2e` t
 
 `make build` passing is necessary but not sufficient — it only checks compilation and unit tests. E2E tests verify that the system actually works as a whole. Pushing behavioral changes without E2E verification risks breaking production in ways that unit tests cannot catch.
 
-Only flag manual testing to the user when the behavior **genuinely cannot be automated** (e.g., tmux palette interactions that require human input via fzf). For everything that can be tested by running CLI commands and checking output, write an E2E test.
+Only flag manual testing to the user when the behavior **genuinely cannot be automated** (e.g., a palette action that must produce a live mission with Claude running in a pool window — see "Tmux integration" below). For everything that can be tested by running CLI commands and checking output, write an E2E test.
 
-The test script provides three helpers for writing tests:
+The test script provides these helpers for writing tests:
 
 - **`run_test "name" <expected_exit> <command...>`** — runs a command and checks its exit code
 - **`run_test_output_contains "name" "<regex>" <command...>`** — runs a command, checks exit 0, and verifies stdout matches a regex pattern
+- **`run_test_output_lacks "name" "<regex>" <command...>`** — runs a command, checks exit 0, and verifies its output (stdout and stderr) does NOT match a regex pattern
 - **`run_test_no_crash "name" <command...>`** — runs a command and accepts any exit code ≤ 1 (useful for server-dependent commands that may fail gracefully when no server is running)
+
+Any other check on output goes through `text_matches` (captured text) or `command_output_matches` (a command's output). **Never pipe a command into `grep -q`** — a preflight scan in the script refuses to run the suite if it finds one. Under the script's `set -o pipefail`, `grep -q` exits on its first match and the producer dies of SIGPIPE writing the rest, so a match reports as a failure; it made the idle-timeout assertions skip on every machine from the day they were added (KEV-77). The helper's comment in `scripts/e2e-test.sh` has the full mechanism.
 
 Because the server auto-starts on demand, E2E tests can perform real operations — modifying config, creating resources, verifying behavior — not just checking that commands print help text. Use this to write behavioral tests:
 
@@ -187,20 +190,11 @@ run_test_output_contains "config sleep ls shows the window" \
 
 Add new E2E tests by appending to the appropriate section in `scripts/e2e-test.sh`. Group related tests under an `echo "--- Section Name ---"` header.
 
-### Tmux integration changes require manual testing
+### Tmux integration: what is automated and what still needs a human
 
-Changes to tmux pane/session resolution, palette command dispatch, keybinding generation, or pool window linking cannot be fully verified by unit tests or E2E tests — they require a live tmux session with real user interaction.
+`scripts/e2e-palette-test.sh` (`make e2e-palette`, also run by `make e2e`) drives the palette the way a person does — presses the real keybinding from the generated keybindings file, types into fzf inside the popup, presses Enter — and asserts what the dispatched command received: `AGENC_CALLING_PANE_ID` and `AGENC_CALLING_SESSION_NAME` through both `run-shell` and `display-popup` dispatch (the palette injects only those two into a popup, via `-e`), `AGENC_CALLING_MISSION_UUID` through `run-shell` dispatch only, plus the hiding of mission-scoped commands from a pane with no mission. It uses its own probe commands, so it tests the dispatch contract, not what any builtin's command does. It runs on a private tmux server, driven by `send-keys` and `capture-pane` from a pane on a second private server, so no session a human is attached to is touched; the script header explains why a separate server, not a separate session, is what isolates. The harness is reusable: extend it for new tmux behaviour before concluding a change needs a human.
 
-When your change touches any of the following, tell the user that manual testing is needed before the change is considered complete:
-
-- `cmd/tmux_palette.go` (palette dispatch, env var forwarding)
-- `internal/tmux/keybindings.go` (keybinding generation)
-- `internal/server/pool.go` (pane/session resolution, window linking)
-- `internal/server/missions.go` (attach/detach/create handlers that resolve tmux sessions)
-- `cmd/mission_new.go`, `cmd/mission_attach.go`, `cmd/mission_detach.go` (tmux context detection)
-- Any code that reads `$TMUX_PANE`, `$TMUX`, or calls `tmux` commands
-
-The minimum manual verification: open the command palette, create a mission via "Quick Claude" or "Open <repo>", and verify it appears in the foreground. Then use "Attach Mission" to attach to an existing mission. `make build` passing does not mean tmux integration works.
+Everything else that reads `$TMUX_PANE` or `$TMUX` or calls `tmux` is still exercised by nothing live — the builtin palette commands' own bodies (Side Shell, Side Draft and Shell split or create windows), `cmd/tmux_*.go` other than `cmd/tmux_palette.go` and `cmd/tmux_resolve_mission.go` (the two the harness drives), `cmd/mission_draft.go`, `internal/server/tmux.go`, `internal/server/pane_reconcile.go`, `internal/wrapper/tmux.go`, and anything that needs a real mission with Claude running in a pool window: a palette action actually producing a mission in the foreground (Quick Claude, New Mission, Open <repo>), pool window linking in `internal/server/pool.go`, and the attach/detach/create session resolution in `internal/server/missions.go`, `cmd/mission_new.go`, `cmd/mission_attach.go`, `cmd/mission_detach.go`. Two more gaps: the direct (non-palette) keybindings such as `-n C-n` are unit-tested only as generated text in `internal/tmux/keybindings_test.go`, and nothing presses one live; and the tmux-resurrect case (a restored pane whose wrapper is gone) is likewise pinned only at the generated-text level, with no live pane restoration exercised. When your change touches one of these, tell the user manual testing is needed and name the check: open the palette, create a mission via "Quick Claude" or "Open <repo>" and confirm it appears in the foreground, then "Attach Mission" to an existing one. `make build` passing does not mean tmux integration works.
 
 Accessing $AGENC_DIRPATH
 ------------------------
@@ -270,20 +264,10 @@ Key File Locations
 - The AgenC SQLite database lives at `~/.agenc/database.sqlite`.
 - Claude's JSONL files live at `~/.claude/projects/`, **not** any `claude-config` directory.
 
-Beads (bd)
-----------
+Issue Tracking
+--------------
 
-Use `bd` (Dolt backend), not `br`. The project is configured for shared Dolt server mode via `.beads/config.yaml`. No special flags are needed — `bd` reads the config automatically and auto-starts the shared server at `~/.beads/shared-server/` if it isn't running.
-
-```
-# Correct
-bd list
-bd create --title "My issue"
-bd search "some query"
-
-# Wrong — do not use br
-br --no-db list
-```
+Work on this repo is tracked in Linear, each issue carrying this repo's label from the `repo` group. Invoke `/linear-system` before reading or writing there; it covers the labels, including a repo that has none yet. Beads is archival: existing beads can still be read and closed per `/beads-system`, but new work is filed in Linear.
 
 Banned Skills
 -------------
@@ -307,17 +291,3 @@ Brainstorming
 - Reverting to a known-good prior state
 
 Everything else — including changes that "feel small" (a one-function refactor, a "quick" bug fix, adding a flag, renaming an exported symbol, touching tests) — invokes `/brainstorm`. If you find yourself reasoning "this is probably trivial enough to skip," that reasoning itself is the signal that it isn't trivial. Invoke `/brainstorm`.
-
-
-## Issue Tracking
-
-This project uses **bd (beads)** for issue tracking.
-Run `bd prime` for workflow context, or install hooks (`bd hooks install`) for auto-injection.
-
-**Quick reference:**
-- `bd ready` - Find unblocked work
-- `bd create "Title" --type task --priority 2` - Create issue
-- `bd close <id>` - Complete work
-- `bd dolt push` - Push beads data to remote
-
-For full workflow details: `bd prime`

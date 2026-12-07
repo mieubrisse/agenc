@@ -26,31 +26,17 @@ agenc mission new <repo> --prompt "Your instructions here"
 agenc mission new --adjutant --prompt "Help with cron setup"
 ```
 
-### Choosing a model or effort level per mission
+### Choosing a model, effort level, or any other Claude flag per mission
 
-`agenc mission new` has two ways to set Claude CLI flags on the mission it launches, scoped to that one mission. A couple of flags are promoted to AgenC flags of their own; every other Claude flag goes after a `--` separator.
-
-The promoted ones:
+Everything a user writes after a `--` separator on `agenc mission new` is handed to that mission's Claude process verbatim. AgenC has no `--model` or `--effort` flag of its own; they are Claude flags like any other, so they go after the separator:
 
 ```bash
 # Run this mission on Opus, whatever the configured default is
-agenc mission new <repo> --model opus --prompt "..."
+agenc mission new <repo> --prompt "..." -- --model opus
 
 # Cheap model, low effort, for a mechanical task
-agenc mission new <repo> --model haiku --effort low --prompt "..."
-```
+agenc mission new <repo> --prompt "..." -- --model haiku --effort low
 
-`--model` takes a Claude alias (`opus`, `sonnet`, `haiku`) or a full model ID. `--effort` takes `low`, `medium`, `high`, `xhigh`, or `max`.
-
-These override the `defaultModel` and `claudeArgs` config for that mission only — nothing shared changes, so there is no setting to remember to change back. Use them when the user wants a one-off stronger or cheaper mission. Reach for `agenc config set defaultModel <value>` (global) or `agenc config repoConfig set <repo> --default-model <value>` (per-repo) only when they want the change to stick for future missions.
-
-Only those two are AgenC flags. Run `agenc mission new --help` for the current list rather than assuming another one exists — but a flag's absence from that list does not mean it is unreachable, because of the next part.
-
-### Any other Claude flag: the `--` separator
-
-Everything a user writes after a `--` separator is handed to that mission's Claude process verbatim:
-
-```bash
 # Give one mission a system prompt it cannot talk its way out of
 agenc mission new <repo> -- --append-system-prompt "Tonight is for reflection, not work."
 
@@ -63,6 +49,7 @@ Three things worth telling a user about this:
 - **Any Claude flag works, including ones newer than AgenC.** There is no list to be on. If `claude --help` accepts it, this passes it through.
 - **The value can be anything.** It never touches a shell, so spaces, quotes and newlines arrive exactly as written — a whole multi-line system prompt is fine.
 - **It sticks.** The args live on the mission record, so they survive reload, restart, compaction and the wrapper's own respawns, and they apply to that mission and no other.
+- **It outranks config.** The `claudeArgs` config (global, then per-repo) comes first on Claude's command line and the mission's args after it, and Claude takes the last occurrence of a repeated flag. So a mission's `--model` beats a default model, and nothing shared changes. A default model *is* a `claudeArgs` entry: `agenc config set claudeArgs -- "--model,opus"` (global; the `--` stops the dash-leading value being read as a flag) or `agenc config repoConfig set <repo> --claude-args "--model,opus"` (per-repo). Either replaces the whole list, so check the current one first (`agenc config get claudeArgs`, `agenc config repoConfig ls`) and keep what is already there. Suggest those only when the user wants the change to stick for future missions. There is no `defaultModel` setting any more.
 
 Two flags will quietly disable part of AgenC if passed this way, and `mission new` prints a warning when it sees them. Do not route around the warning; relay it:
 
@@ -85,14 +72,14 @@ What to tell a user about it:
 - **The value can be anything.** It never touches a shell, so spaces, quotes and newlines arrive as written. Split on the first `=`, so a value may contain more of them.
 - **The name has to be a shell variable name** — a letter or underscore, then letters, digits and underscores. Anything else is rejected at creation, because a hook could not read it anyway.
 - **It sticks, and it stays put.** The variables live on the mission record, so they survive reload and restart, and they reach that mission's Claude and nothing else.
-- **A clone does not inherit them.** This differs from the two arg channels deliberately: a marker says what a mission is *for*, and a marker that spread silently into clones would exempt missions nobody declared. Pass `--env` on the clone command when a clone needs it.
-- **The names AgenC sets itself are refused.** `--env AGENC_MISSION_SOURCE=cron` is an error at creation, not a silent no-op, and the error lists the names AgenC owns. AgenC also re-applies its own values after the mission's at every spawn, so those names are AgenC's regardless of how a value reached the mission record. Do not suggest this as a way to spoof a mission's identity or source — and note in particular that `AGENC_MISSION_SOURCE=cron` is what exempts a mission from Kevin's night-time gate, so a request to set it is a request to bypass his own shutdown window; say what it is rather than helping it along. `CLAUDE_CONFIG_DIR` is refused for a sharper version of the same reason: it selects which `settings.json` the session reads, so setting it would strip every hook on the machine from that mission.
+- **A clone does not inherit them.** This differs from the Claude args deliberately: a marker says what a mission is *for*, and a marker that spread silently into clones would exempt missions nobody declared. Pass `--env` on the clone command when a clone needs it.
+- **The names AgenC sets itself are refused.** `--env AGENC_MISSION_SOURCE=cron` is an error at creation, not a silent no-op, and the error lists the names AgenC owns. AgenC also drops those names from the mission's variables at every spawn, so a value that reached the mission record some other way still never takes effect: the variable carries AgenC's own value, or nothing. Do not suggest this as a way to spoof a mission's identity or source — and note in particular that `AGENC_MISSION_SOURCE=cron` is what exempts a mission from Kevin's night-time gate, so a request to set it is a request to bypass his own shutdown window; say what it is rather than helping it along. `CLAUDE_CONFIG_DIR` is refused for a sharper version of the same reason: it selects which `settings.json` the session reads, so setting it would strip every hook on the machine from that mission.
 
 ### Seeing what a mission got
 
-`agenc mission inspect <mission>` shows a `Claude args:` line for the promoted flags, a `Passthrough:` line for everything after `--`, and an `Environment:` line for the `--env` variables. That is how to answer "why is this mission on Opus?", "where is this mission's system prompt coming from?" or "why is this session exempt from that hook?"
+`agenc mission inspect <mission>` shows a `Claude args:` line for everything the mission was given after `--`, and an `Environment:` line for the `--env` variables. That is how to answer "why is this mission on Opus?", "where is this mission's system prompt coming from?" or "why is this session exempt from that hook?" A mission with no `Claude args:` line runs on the `claudeArgs` config alone.
 
-Cloning carries the two arg channels over: `agenc mission new --clone <mission>` inherits the source mission's model, effort and passthrough args (and says so in its output). Passing an explicit flag, or anything after `--`, replaces that channel on the clone. The mission's environment is not inherited, for the reason above.
+Cloning carries the Claude args over: `agenc mission new --clone <mission>` inherits the source mission's list when nothing follows `--`. Anything after `--` on the clone replaces the whole list rather than adding to it — `--clone X -- --model sonnet` drops the source's system prompt and every other flag, keeping only `--model sonnet`. The output says which happened; when a user wants the source's flags plus a change, they have to repeat the flags they want to keep. The mission's environment is not inherited, for the reason above.
 
 Tmux Configuration Changes
 --------------------------
@@ -371,20 +358,72 @@ unread state is a deliberate signal.
 
 ### Writeable-copy conflict notifications
 
-The most common notification kind. Posted when AgenC's sync loop encounters
-a rebase conflict, push rejection, auth failure, or other state that needs
-the user's attention. The sync loop is paused for that writeable copy until
-the conflict is resolved; the notification body explains what to do.
+The most common notification kind. Posted when AgenC's sync loop hits a
+failure the user should know about and cannot resolve on its own — a rebase
+conflict, a remote that keeps refusing the push, an auth failure, or a broken
+checkout. The notification body explains what to do.
 
-Common pause kinds:
+**It does not mean the loop has stopped.** A pause row records that this
+repo's last failure is unresolved and has already been reported; the loop goes
+on running the full cycle about once a minute, and for every kind except the
+five below that stop before the commit it goes on committing local changes
+too. The row is deleted the moment a tick gets all the way through.
 
-- `writeable_copy.conflict` — rebase conflict between local auto-commits and remote
-- `writeable_copy.non_ff_reject` — remote rejected the push (was rewritten)
+The kinds:
+
+- `writeable_copy.rebase_conflict` — rebase conflict between local auto-commits and remote
+- `writeable_copy.push_refused` — the remote refused the same push five times running, each time after a fetch had confirmed the push could not discard anything on the remote. Nothing about the local branch is wrong; something on the remote is refusing the ref update, usually a repository rule, branch protection, or push protection such as secret scanning. The notification quotes git's own message, which names the cause
 - `writeable_copy.auth_failure` — git push failed authentication
 - `writeable_copy.wrong_branch` — the writeable copy is on a non-default branch
 - `writeable_copy.origin_drift` — origin URL doesn't match expected
 - `writeable_copy.path_missing` — the writeable-copy path no longer exists
 - `writeable_copy.git_corrupt` — git operations are failing in the copy
+- `writeable_copy.bulk_change` — the working tree holds more new or changed content than one auto-commit may take (over 200 files or 20 MB), so the loop held it back rather than put it into permanent history. Almost always generated output: program output, build artifacts, a dataset or model cache. Nothing was staged or deleted. The title names the repo and the volume; the body lists the directories it landed in. The user resolves it either by gitignoring or deleting the output, or, if it belongs in the repo, by committing it by hand — that manual commit is the review the guard asks for. Either way the next tick syncs normally and clears the record
+
+A single rejected push is **not** one of these. The loop re-fetches after any
+refused push and pushes again when `origin/<branch>` turns out to be an
+ancestor of local HEAD, and when the remote has instead moved it lets the next
+tick fast-forward or rebase. Neither needs anyone, so neither posts a
+notification — only a refusal that repeats five times becomes
+`writeable_copy.push_refused` above. `writeable_copy.non_ff_reject` rows
+written before that change still exist in the notification history; they do not
+mean a force-push happened.
+
+**A pause does not stop the sync loop.** The loop runs the full cycle on that
+repo on every trigger — about once a minute. A pause row means "this repo's
+last failure is unresolved, and the user has been told". It is deleted the
+moment a tick gets all the way through, so an auth failure or a repository-rule
+block clears by itself once the remote accepts a push, and a wrong-branch or
+broken-path failure clears once the condition is fixed. Nobody has to run
+anything, and there is no second notification announcing the recovery — the
+`agenc repo writeable-copy ls` row simply stops saying ⚠ paused.
+
+**One notification per episode.** A failure that keeps happening is not
+re-reported; a failure that *changes* into a different one is, once. So if the
+user says they only saw one notice, that is the design working, not a lost
+message.
+
+**Most pauses stop the exchange with the remote, not the committing — but not
+all of them, and the difference is what the user needs to hear.**
+
+- `rebase_conflict`, `push_refused` and `auth_failure` are reached after the
+  tick has already committed, and it keeps committing on every later tick. Work
+  on disk is still being captured in git; only the push is stopped. Their
+  notification bodies say so.
+- `wrong_branch`, `path_missing`, `origin_drift` and `git_corrupt` are found
+  before the commit, and the tick stops there, so **nothing is being committed
+  either**. That is deliberate — committing onto the wrong branch, or into a
+  repo whose git state is broken, would make the mess worse — but it means the
+  user's uncommitted work is sitting on disk with nothing capturing it, and
+  these should be treated as the more urgent kind. Their notification bodies
+  deliberately omit the keeps-committing reassurance; do not add it.
+- `bulk_change` also stops before the commit, and holds back everything in
+  the working tree — ordinary edits made alongside the bulk included, because
+  the loop commits the tree as one unit. Same urgency as the four above.
+
+A repo whose rebase could not be aborted is a third case: the rebase stays in
+progress, so every later tick skips the repo silently and nothing is committed
+or pushed. The rebase-conflict notification says so when that has happened.
 
 To help the user resolve a writeable-copy conflict:
 
@@ -393,9 +432,14 @@ To help the user resolve a writeable-copy conflict:
 2. Offer to walk through the steps with the user. You can run the same
    commands the recipe shows.
 3. Help the user edit any conflicted files.
-4. After they push successfully, the sync loop **auto-resumes** on its next
-   tick once HEAD has moved and the working tree is clean. Marking the
-   notification as read is purely cosmetic — it does not control the loop.
+4. Once the conflict is resolved, the branches are no longer diverged, so the
+   next tick reconciles normally and clears the record — within a minute, with
+   nothing else to run. A rebase conflict is the one failure that genuinely
+   needs a person: the loop will not re-attempt a rebase more often than once
+   every 15 minutes, and not at all until the remote tip moves, because
+   retrying a conflicting rebase against a tree that is being edited is how a
+   half-finished rebase gets left behind. Marking the notification as read is
+   purely cosmetic — it does not control the loop.
 
 ### What writeable copies are for
 
@@ -407,8 +451,15 @@ continuously synced with the same git remote as the repo library:
   shortly after edits settle
 - Remote changes are pulled and rebased whenever the library copy fetches
   them (fan-out from the existing library worker)
-- On any sync failure (rebase conflict, push rejection, etc.) the loop
-  pauses and posts a notification
+- On a sync failure it cannot resolve itself (a rebase conflict, a remote
+  that keeps refusing the push, an auth failure, a broken checkout) it posts
+  one notification and records the failure against the repo. It does not stop:
+  it keeps retrying about once a minute, and keeps committing local changes
+  for everything except the five failures that stop before the commit
+- A single pass over 200 new or changed files or 20 MB is not auto-committed:
+  it is held back with a `writeable_copy.bulk_change` notification, because a
+  pass that size is almost always generated output and history keeps whatever
+  is pushed forever
 
 The classic use case is **dotfiles**: the user has a dotfiles repo in the
 library, but symlinks like `~/.claude/CLAUDE.md` need to point at a writable
@@ -426,7 +477,16 @@ synchronize via origin.
 
 Status legend:
 - `✅ ok` — the sync loop is healthy
-- `⚠ paused` — a notification was posted; the loop is paused until resolved
+- `⚠ paused` — a notification was posted for a failure that has not cleared
+  yet. The name is misleading: the loop has **not** stopped. It still runs the
+  full cycle about once a minute, and still commits local changes for every
+  kind except the four sanity ones (`wrong_branch`, `path_missing`,
+  `origin_drift`, `git_corrupt`) and `bulk_change`, where it deliberately
+  stops before the commit. The row clears by itself on the first tick that
+  reconciles fully — so an auth failure or a refused push clears when the
+  remote accepts a push, a sanity failure clears when its condition is fixed,
+  and a bulk change clears once the output is ignored, deleted or committed by
+  hand
 - `❌ missing` — the configured path doesn't exist on disk (deleted manually)
 
 ### Configuring a writeable copy (the set workflow)

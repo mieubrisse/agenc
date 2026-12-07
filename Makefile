@@ -27,6 +27,15 @@ SHELL := /bin/bash
 TEST_ENV_DIR := _test-env
 BUILD_DIR    := _build
 
+# golangci-lint's cache is shared per user by default, and its entries carry the
+# absolute paths of the checkout that wrote them. Another worktree at the same
+# commit gets those entries back, cannot open the (possibly deleted) files to
+# apply //nolint filtering, and fails on findings this checkout never had
+# (KEV-340). So each checkout gets its own cache, keyed by its path so a moved
+# checkout does not reuse its old entries either. Assigned with := rather than
+# ?= so a shared GOLANGCI_LINT_CACHE in the environment cannot reopen the hole.
+GOLANGCI_LINT_CACHE_DIR := $(CURDIR)/$(BUILD_DIR)/golangci-lint-cache/$(shell printf '%s' '$(CURDIR)' | shasum -a 256 | cut -c1-8)
+
 # Minimum per-package test coverage percentage. Packages below this threshold
 # cause `make check` to fail. Ratchet up over time as coverage improves.
 # Target: 60%. Current codebase has packages as low as ~7%, so starting at 5%
@@ -42,7 +51,7 @@ COVERAGE_EXCLUDE_PATTERNS := \
 	/cmd/genprime$$ \
 	/internal/version$$
 
-.PHONY: bin build check clean compile docs e2e genprime setup test test-env test-env-clean
+.PHONY: bin build check clean compile docs e2e e2e-palette genprime setup test test-env test-env-clean
 
 setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
@@ -82,7 +91,8 @@ check: setup genprime
 	@go vet ./...
 	@echo "✓ Vet OK"
 	@echo "Running golangci-lint..."
-	@golangci-lint run ./...
+	@mkdir -p "$(GOLANGCI_LINT_CACHE_DIR)"
+	@GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE_DIR)" golangci-lint run ./...
 	@echo "✓ Lint OK"
 	@echo "Running deadcode analysis..."
 	@output=$$(deadcode ./... 2>&1); \
@@ -137,7 +147,7 @@ compile:
 	@mkdir -p $(BUILD_DIR)
 	@go build -ldflags "$(LDFLAGS)" -o $(BUILD_DIR)/agenc .
 	@# Create wrapper script that sets test-env variables
-	@printf '#!/usr/bin/env bash\nset -euo pipefail\nscript_dirpath="$$(cd "$$(dirname "$${0}")" && pwd)"\nexport AGENC_DIRPATH="$$(cd "$${script_dirpath}/../$(TEST_ENV_DIR)" 2>/dev/null && pwd || echo "$${script_dirpath}/../$(TEST_ENV_DIR)")"\nexport AGENC_TEST_ENV=1\nexport CLAUDE_CONFIG_DIR="$${AGENC_DIRPATH}/claude-config"\nexec "$${script_dirpath}/agenc" "$$@"\n' > $(BUILD_DIR)/agenc-test
+	@printf '#!/usr/bin/env bash\nset -euo pipefail\nscript_dirpath="$$(cd "$$(dirname "$${0}")" && pwd -P)"\nexport AGENC_DIRPATH="$$(cd "$${script_dirpath}/../$(TEST_ENV_DIR)" 2>/dev/null && pwd -P || echo "$${script_dirpath}/../$(TEST_ENV_DIR)")"\nexport AGENC_TEST_ENV=1\nexport CLAUDE_CONFIG_DIR="$${AGENC_DIRPATH}/claude-config"\nexec "$${script_dirpath}/agenc" "$$@"\n' > $(BUILD_DIR)/agenc-test
 	@chmod +x $(BUILD_DIR)/agenc-test
 	@echo "✓ Build complete ($(BUILD_DIR)/agenc, $(BUILD_DIR)/agenc-test)"
 
@@ -159,7 +169,12 @@ test: genprime
 	@echo "✓ Tests passed"
 
 e2e: bin test-env
-	@scripts/e2e-test.sh; rc=$$?; $(MAKE) test-env-clean; exit $$rc
+	@scripts/e2e-test.sh; rc=$$?; scripts/e2e-palette-test.sh || rc=1; $(MAKE) test-env-clean; exit $$rc
+
+# Drives the tmux palette on a private tmux server; needs tmux >= 3.3, fzf and sqlite3.
+# Self-contained: it builds and tears down its own AgenC environment.
+e2e-palette: bin
+	@scripts/e2e-palette-test.sh
 
 test-env:
 	@echo "Creating test environment at $(TEST_ENV_DIR)/..."
