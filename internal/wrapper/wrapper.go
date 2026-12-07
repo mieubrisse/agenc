@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -30,6 +31,12 @@ const (
 	// Heartbeat interval: 10s provides responsive activity tracking for mission
 	// sorting while keeping server request volume manageable.
 	heartbeatInterval = 10 * time.Second
+
+	// orphanedClaudeStopGracePeriod is how long a wrapper whose mission
+	// directory has vanished waits for Claude to exit on SIGTERM before
+	// SIGKILLing it. Nobody else will escalate on this path: the server that
+	// would have done so served the directory that is now gone.
+	orphanedClaudeStopGracePeriod = 10 * time.Second
 )
 
 // Wrapper manages a Claude child process for a single mission.
@@ -45,8 +52,8 @@ type Wrapper struct {
 	logger         *slog.Logger
 	tmuxPaneID     string // numeric pane ID from $TMUX_PANE (%-prefix stripped); empty for headless
 
-	// claudeSpawnArgs is the model/config/per-mission/passthrough arg list
-	// handed to every Claude spawn, already merged by mission.MergeClaudeArgs
+	// claudeSpawnArgs is the config/per-mission arg list handed to every
+	// Claude spawn, already merged by mission.MergeClaudeArgs
 	// at construction time. Resolved once because the merge reads config, and
 	// config must not shift underneath a mission mid-restart.
 	claudeSpawnArgs []string
@@ -57,12 +64,6 @@ type Wrapper struct {
 	// stash-restore or a server restart rebuilds the resume command and reads
 	// the record again.
 	missionEnv map[string]string
-
-	// unknownClaudeArgKeys names per-mission Claude args this build does not
-	// recognize. Only reachable via version skew (a mission created by a newer
-	// AgenC, resumed by an older one). Dropped from the spawn but logged, so a
-	// mission silently missing a flag is diagnosable.
-	unknownClaudeArgKeys []string
 
 	// hasConversation tracks whether a Claude conversation exists that can be
 	// resumed with `claude -c`. Set to true at startup for resumes, and flipped
@@ -100,6 +101,12 @@ type Wrapper struct {
 	// commandCh receives commands from the HTTP server goroutine.
 	commandCh chan commandWithResponse
 
+	// missionDirGone is signalled by the heartbeat loop when the mission
+	// directory no longer exists — a throwaway AGENC_DIRPATH removed without
+	// stopping its missions (KEV-79). Nothing else would ever stop this
+	// wrapper or its Claude child, so the main loop shuts both down.
+	missionDirGone chan struct{}
+
 	// Window coloring configuration for tmux state feedback. Read from config.yml at startup.
 	// Empty strings mean that specific color setting is disabled.
 	windowBusyBackgroundColor      string
@@ -112,12 +119,12 @@ type Wrapper struct {
 // parameter is optional; if non-empty, it will be passed to Claude when
 // starting a new conversation (not used for resumes).
 //
-// missionClaudeArgs holds the mission's own keyed Claude CLI overrides (from
-// `agenc mission new --model` and friends) and missionClaudePassthroughArgs the
-// verbatim argv it was given after `--`. Both are read from the mission record
-// by the caller, which is what makes them outlive this wrapper: every spawn in
-// this process, including the restarts the wrapper decides on its own, reuses
-// the args resolved here, and the next wrapper reads the record again.
+// missionClaudePassthroughArgs is the verbatim argv the mission was given after
+// `--` — its only record of its own Claude flags, model and effort included.
+// It is read from the mission record by the caller, which is what makes it
+// outlive this wrapper: every spawn in this process, including the restarts the
+// wrapper decides on its own, reuses the args resolved here, and the next
+// wrapper reads the record again.
 //
 // missionEnv is the mission's own environment variables (from
 // `agenc mission new --env`), read off the record the same way and for the same
@@ -129,22 +136,19 @@ func NewWrapper(
 	missionID string,
 	gitRepoName string,
 	initialPrompt string,
-	missionClaudeArgs map[string]string,
 	missionClaudePassthroughArgs []string,
 	missionEnv map[string]string,
-) *Wrapper {
-	// Load window coloring config from config.yml
+) (*Wrapper, error) {
+	// A config that fails to load stops the wrapper rather than spawning Claude
+	// without the claudeArgs chain. That chain carries the default model, so
+	// spawning without it would quietly run the mission on Claude's own default
+	// — the silent fallback the retired-defaultModel refusal exists to prevent.
 	cfg, _, err := config.ReadAgencConfig(agencDirpath)
-	var titleCfg *config.TmuxWindowTitleConfig
-	var defaultModel string
-	var configClaudeArgs []string
-	if err == nil {
-		titleCfg = cfg.GetTmuxWindowTitleConfig()
-		defaultModel = cfg.GetDefaultModel(gitRepoName)
-		configClaudeArgs = cfg.GetClaudeArgs(gitRepoName)
-	} else {
-		titleCfg = &config.TmuxWindowTitleConfig{}
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "failed to read config for mission '%v'; fix config.yml, then reload the mission", missionID)
 	}
+	titleCfg := cfg.GetTmuxWindowTitleConfig()
+	configClaudeArgs := cfg.GetClaudeArgs(gitRepoName)
 
 	return &Wrapper{
 		agencDirpath:  agencDirpath,
@@ -152,24 +156,22 @@ func NewWrapper(
 		gitRepoName:   gitRepoName,
 		initialPrompt: initialPrompt,
 		claudeSpawnArgs: mission.MergeClaudeArgs(mission.ClaudeArgSources{
-			ResolvedModel:         defaultModel,
 			ConfigClaudeArgs:      configClaudeArgs,
-			MissionClaudeArgs:     missionClaudeArgs,
 			ClaudePassthroughArgs: missionClaudePassthroughArgs,
 		}),
 		missionEnv:                     missionEnv,
-		unknownClaudeArgKeys:           mission.UnknownClaudeArgKeys(missionClaudeArgs),
 		missionDirpath:                 config.GetMissionDirpath(agencDirpath, missionID),
 		agentDirpath:                   config.GetMissionAgentDirpath(agencDirpath, missionID),
 		client:                         server.NewClient(config.GetServerSocketFilepath(agencDirpath)),
 		claudeExited:                   make(chan error, 1),
 		commandCh:                      make(chan commandWithResponse, 1),
+		missionDirGone:                 make(chan struct{}, 1),
 		claudeIdle:                     true,
 		windowBusyBackgroundColor:      titleCfg.GetBusyBackgroundColor(),
 		windowBusyForegroundColor:      titleCfg.GetBusyForegroundColor(),
 		windowAttentionBackgroundColor: titleCfg.GetAttentionBackgroundColor(),
 		windowAttentionForegroundColor: titleCfg.GetAttentionForegroundColor(),
-	}
+	}, nil
 }
 
 // runResources bundles resources created during setup that the caller must
@@ -205,12 +207,6 @@ func (w *Wrapper) setupRun(isResume bool) (*runResources, func(), error) {
 		"repo", w.gitRepoName,
 		"is_resume", isResume,
 	)
-	if len(w.unknownClaudeArgKeys) > 0 {
-		w.logger.Warn("Dropping unrecognized per-mission Claude args; this AgenC build does not support them",
-			"mission_id", database.ShortID(w.missionID),
-			"unknown_claude_arg_keys", w.unknownClaudeArgKeys,
-		)
-	}
 
 	// Write wrapper PID
 	pidFilepath := config.GetMissionPIDFilepath(w.agencDirpath, w.missionID)
@@ -370,6 +366,10 @@ func (w *Wrapper) Run(isResume bool) error {
 			w.handleSignal(sig)
 			return nil
 
+		case <-w.missionDirGone:
+			w.handleMissionDirGone(orphanedClaudeStopGracePeriod)
+			return nil
+
 		case cmdResp := <-w.commandCh:
 			resp := w.handleCommand(cmdResp.cmd)
 			cmdResp.responseCh <- resp
@@ -399,6 +399,45 @@ func (w *Wrapper) handleSignal(sig os.Signal) {
 	<-w.claudeExited
 }
 
+// handleMissionDirGone stops Claude after the mission directory has been
+// removed out from under the wrapper. It returns once Claude has exited, so
+// the wrapper never leaves its Claude child behind as an orphan — the child is
+// most of the memory a leaked mission holds. Claude is SIGKILLed if it has not
+// exited on SIGTERM within gracePeriod.
+//
+// Deliberately not routed through handleClaudeExit: Claude dies of a signal
+// here, a non-zero exit, and that path would block on a press-Enter prompt
+// that no one will ever answer.
+func (w *Wrapper) handleMissionDirGone(gracePeriod time.Duration) {
+	w.logger.Info("Wrapper exiting",
+		"reason", "mission_directory_gone",
+		"mission_dirpath", w.missionDirpath,
+	)
+	if w.claudeCmd == nil || w.claudeCmd.Process == nil {
+		return
+	}
+	_ = w.claudeCmd.Process.Signal(syscall.SIGTERM)
+	select {
+	case <-w.claudeExited:
+	case <-time.After(gracePeriod):
+		w.logger.Warn("Claude did not exit on SIGTERM; sending SIGKILL", "grace_period", gracePeriod.String())
+		_ = w.claudeCmd.Process.Kill()
+		<-w.claudeExited
+	}
+}
+
+// isMissionDirGone reports whether the mission directory no longer exists.
+// Only a definite not-exist answer counts: any other stat error (permissions,
+// a transient I/O failure) leaves the wrapper running, because exiting stops a
+// live Claude session and cannot be undone. The server's only removal of a
+// mission directory is `mission rm`, which stops the wrapper first (and, if it
+// cannot, is deleting the mission anyway), so a running wrapper observing its
+// directory gone means it has nothing left to serve.
+func (w *Wrapper) isMissionDirGone() bool {
+	_, err := os.Stat(w.missionDirpath)
+	return os.IsNotExist(err)
+}
+
 // handleClaudeExit processes Claude's exit. The wrapper exits when claude
 // exits — there is no in-process restart path; reload is handled externally
 // via tmux respawn-pane (see internal/server reloadMissionInTmux).
@@ -421,11 +460,32 @@ func (w *Wrapper) handleClaudeExit(exitErr error) (done bool, err error) {
 	// If Claude exited with an error, pause so the user can see
 	// any error messages Claude printed to the terminal before
 	// the tmux window closes.
-	if exitCode != 0 {
+	//
+	// No one will read the prompt once the mission directory is gone, so it
+	// is skipped then, and abandoned if the directory goes while it waits —
+	// otherwise the wrapper would wait on Enter forever (KEV-79).
+	if exitCode != 0 && !w.isMissionDirGone() {
 		fmt.Fprintf(os.Stderr, "\nClaude exited with code %d. Press Enter to close this window.\n", exitCode)
-		_, _ = bufio.NewReader(os.Stdin).ReadBytes('\n') // intentionally ignored: press-enter-to-continue prompt
+		w.waitForEnterOrMissionDirGone(os.Stdin)
 	}
 	return true, nil
+}
+
+// waitForEnterOrMissionDirGone blocks until a line is read from input or the
+// heartbeat loop reports the mission directory gone, whichever comes first. The
+// reading goroutine is left blocked in the second case; the wrapper is about to
+// exit, which ends it.
+func (w *Wrapper) waitForEnterOrMissionDirGone(input io.Reader) {
+	enterPressed := make(chan struct{})
+	go func() {
+		_, _ = bufio.NewReader(input).ReadBytes('\n') // intentionally ignored: press-enter-to-continue prompt
+		close(enterPressed)
+	}()
+	select {
+	case <-enterPressed:
+	case <-w.missionDirGone:
+		w.logger.Info("Abandoning press-Enter prompt", "reason", "mission_directory_gone")
+	}
 }
 
 // handleCommand processes a command from the HTTP server and returns a CommandResponse.
@@ -732,6 +792,11 @@ func (w *Wrapper) triggerRepoPushEvent() {
 
 // writeHeartbeat periodically updates the mission's last_heartbeat timestamp
 // via the server so the system knows the wrapper is still alive.
+//
+// Each tick first checks that the mission directory still exists, and signals
+// the main loop to shut down when it does not. That check is keyed on the
+// directory, not on heartbeat failures: a production server restart makes
+// heartbeats fail for a while, and wrappers must survive it.
 func (w *Wrapper) writeHeartbeat(ctx context.Context) {
 	ticker := time.NewTicker(heartbeatInterval)
 	defer ticker.Stop()
@@ -741,6 +806,14 @@ func (w *Wrapper) writeHeartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			if w.isMissionDirGone() {
+				select {
+				case w.missionDirGone <- struct{}{}:
+				default:
+				}
+				return
+			}
+
 			w.stateMu.RLock()
 			lastPromptAt := w.lastUserPromptAt
 			w.stateMu.RUnlock()
