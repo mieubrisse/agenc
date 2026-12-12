@@ -6,7 +6,8 @@
 // directly and is handled with keybindings in M4.
 package terminal
 
-// PaneInfo is a pane in the pool session and the PID of its root process.
+// PaneInfo is a mission pane and the PID of its root process. PID is 0 when the
+// caller asked ListMissionPanes not to resolve PIDs.
 type PaneInfo struct {
 	PaneID string // stored form (tmux: "42", no "%")
 	PID    int
@@ -30,9 +31,17 @@ type Backend interface {
 	KillOtherPanesInWindow(keepPaneID string)  // best-effort side-pane cleanup, logs failures
 	PaneInSession(paneID, session string) bool // false on any failure; asks about one named session
 	PaneExists(paneID string) bool             // pane is alive wherever it is shown; false on any failure
-	// ListMissionPanes returns every pane created by CreatePoolWindow that is
-	// still alive, wherever it is currently shown.
-	ListMissionPanes() ([]PaneInfo, error)
+	// ListMissionPanes includes every live mission pane, wherever it is shown.
+	// It may include panes that are not missions (the Rex backend lists every
+	// block in every session), so callers must match results against known
+	// missions (by wrapper PID or stored pane ID) and must not treat the list as
+	// missions-only. withPIDs asks for each pane's
+	// root PID; when false, PID may be 0, which lets a backend skip a per-pane
+	// lookup.
+	ListMissionPanes(withPIDs bool) ([]PaneInfo, error)
+	// SessionOfPane returns the name of the session that currently shows the
+	// pane (the pool session's name when it is not shown elsewhere).
+	SessionOfPane(paneID string) (string, error)
 	LinkedSessions() (map[string][]string, error)            // paneID -> sorted non-pool sessions showing it
 	ShowWindow(paneID, session string, focus bool) error     // tmux: link-window (+ FocusWindow when focus)
 	FocusWindow(paneID, session string)                      // best-effort: switch session to the window holding paneID

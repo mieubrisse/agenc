@@ -5,7 +5,7 @@ Usage:
 
 Available Commands:
   archive     Stop and archive one or more missions
-  attach      Attach a mission to the current tmux session
+  attach      Attach a mission to your current session
   detach      Detach a mission from the current tmux session
   inspect     Print information about a mission
   ls          List active missions

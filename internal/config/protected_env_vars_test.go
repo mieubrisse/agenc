@@ -266,3 +266,12 @@ func TestIsProtectedEnvVar(t *testing.T) {
 		t.Error("expected an ordinary caller-chosen name not to be protected")
 	}
 }
+
+// REX_BLOCK selects the attach and detach target under Rex (getCallerTarget in
+// cmd/mission_helpers.go sends it as calling_pane), exactly as
+// AGENC_CALLING_SESSION_NAME does under tmux, so a mission must not set it.
+func TestRexBlockIsProtected(t *testing.T) {
+	if !IsProtectedEnvVar("REX_BLOCK") {
+		t.Error("expected 'REX_BLOCK' to be protected")
+	}
+}

@@ -517,6 +517,32 @@ run_test "config set sessionTitleMaxWords reset" \
     "${agenc_test}" config set sessionTitleMaxWords 15
 
 echo ""
+echo "--- Terminal backend ---"
+run_test_output_contains "config get terminalBackend is unset by default" \
+    "^unset$" \
+    "${agenc_test}" config get terminalBackend
+
+run_test "config set terminalBackend rejects an unknown backend" \
+    1 \
+    "${agenc_test}" config set terminalBackend screen
+
+run_test_output_contains "config set terminalBackend tmux says a server stop is needed" \
+    "agenc server stop" \
+    "${agenc_test}" config set terminalBackend tmux
+
+run_test_output_contains "config get terminalBackend reflects the set value" \
+    "^tmux$" \
+    "${agenc_test}" config get terminalBackend
+
+run_test "config unset terminalBackend succeeds" \
+    0 \
+    "${agenc_test}" config unset terminalBackend
+
+run_test_output_contains "config get terminalBackend is unset again" \
+    "^unset$" \
+    "${agenc_test}" config get terminalBackend
+
+echo ""
 echo "--- Attached mission limit ---"
 run_test_output_contains "config get attachedMissionLimit is unset by default" \
     "^unset$" \
@@ -844,7 +870,7 @@ run_test_no_crash "mission reload --async with bad ID does not crash" \
 # message, which misled agents into thinking they weren't in tmux).
 total=$((total + 1))
 printf "  %-50s " "mission detach error message mentions sandbox..."
-detach_output=$(env -u TMUX -u AGENC_CALLING_SESSION_NAME "${agenc_test}" mission detach deadbeef 2>&1 || true)
+detach_output=$(env -u TMUX -u AGENC_CALLING_SESSION_NAME -u REX_BLOCK "${agenc_test}" mission detach deadbeef 2>&1 || true)
 if text_matches "${detach_output}" -E "sandbox"; then
     echo "PASS"
     passed=$((passed + 1))
@@ -2141,6 +2167,38 @@ else
         echo "PASS"
         passed=$((passed + 1))
     fi
+
+    # With no tmux session to send, the CLI sends the pane it runs in
+    # (calling_pane, from $REX_BLOCK under Rex) and the server resolves that
+    # pane's session through the backend. Driven here through the tmux backend
+    # by handing the caller session's own pane in as REX_BLOCK.
+    detach_caller_pane=$(tmux list-panes -t "=${detach_caller_session}" -F "#{pane_id}" 2>/dev/null)
+    detach_caller_pane="${detach_caller_pane#%}"
+    tmux link-window -d -a -s "%${detach_mission_pane}" -t "=${detach_caller_session}:"
+    run_test "detach resolves the session from calling_pane" \
+        0 \
+        env -u TMUX -u AGENC_CALLING_SESSION_NAME REX_BLOCK="${detach_caller_pane}" \
+        "${agenc_test}" mission detach "${detach_mission_short_id}"
+
+    total=$((total + 1))
+    printf "  %-50s " "calling_pane detach unlinked the caller session"
+    pane_lookup_status=0
+    is_pane_in_session "${detach_caller_session}" || pane_lookup_status=$?
+    if [ "${pane_lookup_status}" -eq 0 ]; then
+        echo "FAIL (pane %${detach_mission_pane} still in ${detach_caller_session})"
+        failed=$((failed + 1))
+    elif [ "${pane_lookup_status}" -eq 2 ]; then
+        echo "FAIL (could not list ${detach_caller_session}: tmux exit ${last_command_exit})"
+        failed=$((failed + 1))
+    else
+        echo "PASS"
+        passed=$((passed + 1))
+    fi
+
+    run_test "detach with an unresolvable calling_pane fails" \
+        1 \
+        env -u TMUX -u AGENC_CALLING_SESSION_NAME REX_BLOCK="999999" \
+        "${agenc_test}" mission detach "${detach_mission_short_id}"
 
     tmux kill-session -t "=${detach_host_session}" >/dev/null 2>&1 || true
     tmux kill-session -t "=${detach_caller_session}" >/dev/null 2>&1 || true

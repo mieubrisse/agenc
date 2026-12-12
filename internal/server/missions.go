@@ -394,6 +394,11 @@ type CreateMissionRequest struct {
 	// parent mission's current tmux state and TmuxSession is ignored.
 	// See "Calling pane and session resolution" in docs/system-architecture.md.
 	TmuxSession string `json:"tmux_session"`
+	// CallingPane is the pane the caller runs in, sent instead of TmuxSession
+	// by a caller with no tmux session (under Rex, the "block:<uuid>" in
+	// $REX_BLOCK). When TmuxSession is empty, the server resolves the session
+	// as the backend's SessionOfPane(CallingPane).
+	CallingPane string `json:"calling_pane"`
 	Headless    bool   `json:"headless"`
 	Adjutant    bool   `json:"adjutant"`
 	// Source identifies what kind of caller created this mission and acts
@@ -492,6 +497,8 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return newHTTPError(http.StatusBadRequest, "invalid request body: "+err.Error())
 	}
+
+	s.resolveCreateCallerSession(&req)
 
 	// Preflight: enforce the attached-mission cap before any state mutation.
 	// A create "will attach" when it is not headless AND resolveLinkSessions
@@ -750,6 +757,51 @@ func (s *Server) handleCreateClonedMission(w http.ResponseWriter, req CreateMiss
 	return nil
 }
 
+// resolveCallerSession returns the session the caller is in: tmuxSession when
+// the CLI sent one (the tmux path, unchanged), otherwise the session the
+// backend reports for callingPane. Both empty yields "" and no error; a pane
+// the backend cannot place is an error.
+func (s *Server) resolveCallerSession(tmuxSession, callingPane string) (string, error) {
+	if tmuxSession != "" || callingPane == "" {
+		return tmuxSession, nil
+	}
+	session, err := s.terminal.SessionOfPane(callingPane)
+	if err != nil {
+		return "", err
+	}
+	return session, nil
+}
+
+// resolveCreateCallerSession fills req.TmuxSession from req.CallingPane when
+// only the pane was sent. A pane that cannot be resolved leaves the session
+// empty, so the mission spawns pool-only: like every other link-resolution
+// failure on create, it must not fail the spawn.
+func (s *Server) resolveCreateCallerSession(req *CreateMissionRequest) {
+	session, err := s.resolveCallerSession(req.TmuxSession, req.CallingPane)
+	if err != nil {
+		s.logger.Printf("Warning: could not resolve the session of calling pane %s, mission spawning pool-only: %v", req.CallingPane, err)
+		return
+	}
+	req.TmuxSession = session
+}
+
+// resolveRequiredCallerSession is resolveCallerSession for attach and detach,
+// which cannot proceed without a session: neither field set, or a pane the
+// backend cannot place, is a bad request.
+func (s *Server) resolveRequiredCallerSession(tmuxSession, callingPane string) (string, error) {
+	if tmuxSession == "" && callingPane == "" {
+		return "", newHTTPError(http.StatusBadRequest, "tmux_session or calling_pane is required")
+	}
+	session, err := s.resolveCallerSession(tmuxSession, callingPane)
+	if err != nil {
+		return "", newHTTPErrorf(http.StatusBadRequest, "could not resolve the session of calling pane %s: %v", callingPane, err)
+	}
+	if session == "" {
+		return "", newHTTPErrorf(http.StatusBadRequest, "could not resolve the session of calling pane %s: the terminal backend reported no session for it", callingPane)
+	}
+	return session, nil
+}
+
 // resolveLinkSessions returns the set of tmux session names to link a newly-
 // created mission's pool window into. The Source field acts as the dispatch
 // key:
@@ -762,6 +814,12 @@ func (s *Server) handleCreateClonedMission(w http.ResponseWriter, req CreateMiss
 // pool-only, tmux query failed) degrade to an empty slice — the caller leaves
 // the child pool-only. Spawn must never fail because of a parent-resolution
 // problem.
+//
+// Under a backend whose windows live in exactly one session at a time (Rex),
+// LinkedSessions yields at most one session per pane, so a child mirrors at
+// most one session. That is also the only safe shape there: ShowWindow into
+// several sessions would move the window from one to the next rather than
+// link it into each.
 func (s *Server) resolveLinkSessions(req CreateMissionRequest) []string {
 	if req.Source == "mission" && req.SourceID != "" {
 		parent, err := s.db.GetMission(req.SourceID)
@@ -872,7 +930,7 @@ func (s *Server) stopWrapper(missionID string) error {
 	}
 
 	if pid == 0 || !IsProcessRunning(pid) {
-		_ = os.Remove(pidFilepath)
+		removePIDFileIfOwned(pidFilepath, pid)
 		return nil
 	}
 
@@ -888,7 +946,7 @@ func (s *Server) stopWrapper(missionID string) error {
 	deadline := time.Now().Add(stopTimeout)
 	for time.Now().Before(deadline) {
 		if !IsProcessRunning(pid) {
-			_ = os.Remove(pidFilepath)
+			removePIDFileIfOwned(pidFilepath, pid)
 			return nil
 		}
 		time.Sleep(stopTick)
@@ -896,8 +954,21 @@ func (s *Server) stopWrapper(missionID string) error {
 
 	// Force kill if still running
 	_ = process.Signal(syscall.SIGKILL)
-	_ = os.Remove(pidFilepath)
+	removePIDFileIfOwned(pidFilepath, pid)
 	return nil
+}
+
+// removePIDFileIfOwned removes the PID file only while it still holds pid. A
+// replacement wrapper (Rex respawns start the new wrapper before the old one
+// dies) may already have written its own PID; deleting that file would make
+// the live wrapper look stopped, and the next attach would start a second one.
+// A file holding 0 (missing or empty) is removed as before.
+func removePIDFileIfOwned(pidFilepath string, pid int) {
+	current, err := ReadPID(pidFilepath)
+	if err != nil || current != pid {
+		return
+	}
+	_ = os.Remove(pidFilepath)
 }
 
 // handleDeleteMission handles DELETE /missions/{id}.
@@ -1117,6 +1188,11 @@ type AttachRequest struct {
 	// directly (rather than a pane ID) because a mission's pane can be linked
 	// into multiple sessions, making pane-ID-based resolution ambiguous.
 	TmuxSession string `json:"tmux_session"`
+	// CallingPane is the caller's own pane, sent when there is no tmux session
+	// (under Rex, $REX_BLOCK). Used only when TmuxSession is empty: the session
+	// is then SessionOfPane(CallingPane). Unambiguous under Rex, where a pane
+	// lives in exactly one session.
+	CallingPane string `json:"calling_pane"`
 	NoFocus     bool   `json:"no_focus"`
 }
 
@@ -1130,10 +1206,10 @@ func (s *Server) handleAttachMission(w http.ResponseWriter, r *http.Request) err
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return newHTTPError(http.StatusBadRequest, "invalid request body: "+err.Error())
 	}
-	if req.TmuxSession == "" {
-		return newHTTPError(http.StatusBadRequest, "tmux_session is required")
+	tmuxSession, err := s.resolveRequiredCallerSession(req.TmuxSession, req.CallingPane)
+	if err != nil {
+		return err
 	}
-	tmuxSession := req.TmuxSession
 
 	resolvedID, err := s.db.ResolveMissionID(id)
 	if err != nil {
@@ -1205,6 +1281,9 @@ type DetachRequest struct {
 	// does not hold the window, the handler falls back to unlinking it from
 	// every session it does live in — see resolveUnlinkTargets.
 	TmuxSession string `json:"tmux_session"`
+	// CallingPane is the caller's own pane, sent when there is no tmux session
+	// (under Rex, $REX_BLOCK); see AttachRequest.CallingPane.
+	CallingPane string `json:"calling_pane"`
 }
 
 // handleDetachMission handles POST /missions/{id}/detach.
@@ -1218,10 +1297,10 @@ func (s *Server) handleDetachMission(w http.ResponseWriter, r *http.Request) err
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return newHTTPError(http.StatusBadRequest, "invalid request body: "+err.Error())
 	}
-	if req.TmuxSession == "" {
-		return newHTTPError(http.StatusBadRequest, "tmux_session is required")
+	tmuxSession, err := s.resolveRequiredCallerSession(req.TmuxSession, req.CallingPane)
+	if err != nil {
+		return err
 	}
-	tmuxSession := req.TmuxSession
 
 	resolvedID, err := s.db.ResolveMissionID(id)
 	if err != nil {
@@ -1597,7 +1676,12 @@ func (s *Server) buildWrapperResumeCmd(missionID string, prompt string) (string,
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve agenc binary path: %w", err)
 	}
-	resumeCmd := fmt.Sprintf("%s'%s' mission resume --run-wrapper %s", s.tmuxEnvPrefix(), agencBinpath, missionID)
+	// exec makes the wrapper the pane's own process. Without it, /bin/sh does
+	// not exec the last command after an "export ...;" prefix, so the pane's
+	// PID is the shell's and pane reconciliation can never match it to the
+	// wrapper. With no prefix sh already execs a sole command, so exec changes
+	// nothing there.
+	resumeCmd := fmt.Sprintf("%sexec '%s' mission resume --run-wrapper %s", s.tmuxEnvPrefix(), agencBinpath, missionID)
 	if prompt != "" {
 		resumeCmd += fmt.Sprintf(" --prompt '%s'", strings.ReplaceAll(prompt, "'", "'\\''"))
 	}

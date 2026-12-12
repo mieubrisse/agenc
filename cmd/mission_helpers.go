@@ -192,6 +192,22 @@ func getCallingSessionName() string {
 	return getCurrentTmuxSessionName()
 }
 
+// rexBlockEnvVar is the variable Rex sets in every block it runs: the block's
+// own ID, "block:<uuid>". Protected: see config.RexBlockEnvVar.
+const rexBlockEnvVar = config.RexBlockEnvVar
+
+// getCallerTarget returns what the CLI sends the server to say where the user
+// is. Under tmux that is the session name, exactly as before, and pane is
+// empty. With no tmux session, it is the Rex block the command runs in, and
+// the server resolves that block's session (thin CLI: no rex call here). Both
+// are empty outside any terminal backend.
+func getCallerTarget() (session string, pane string) {
+	if session := getCallingSessionName(); session != "" {
+		return session, ""
+	}
+	return "", os.Getenv(rexBlockEnvVar)
+}
+
 // readConfig centralizes the config reading boilerplate. It returns the config
 // only; use readConfigWithComments when the comment map is needed for write-back.
 func readConfig() (*config.AgencConfig, error) {

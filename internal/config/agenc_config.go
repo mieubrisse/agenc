@@ -245,6 +245,12 @@ const CallingMissionUUIDEnvVar = "AGENC_CALLING_MISSION_UUID"
 // "which session am I being invoked from?" — primarily attach/detach.
 const CallingSessionNameEnvVar = "AGENC_CALLING_SESSION_NAME"
 
+// RexBlockEnvVar is the variable Rex sets in every block it runs: the block's
+// own ID, "block:<uuid>". Under Rex it plays the role CallingSessionNameEnvVar
+// plays under tmux: the CLI sends it as the calling pane, and the server
+// resolves the attach or detach target from it.
+const RexBlockEnvVar = "REX_BLOCK"
+
 // CallingPaneIDEnvVar is the environment variable name that carries the pane a
 // palette command was invoked from into that command. Lives here rather than
 // beside its only writer in cmd/ so that it sits with its siblings and inside
@@ -435,6 +441,65 @@ type AgencConfig struct {
 	// permitted (literal reading — set explicitly via hand-edit; CLI `config set`
 	// rejects zero to prevent accidental full lockout).
 	AttachedMissionLimit *int `yaml:"attachedMissionLimit,omitempty"`
+	// TerminalBackend selects the terminal multiplexer that hosts mission
+	// windows: "tmux" (the default when empty) or "rex". The server reads it
+	// once, at start, so a change takes effect only after `agenc server stop`.
+	// The server reads it through ReadTerminalBackend, not ReadAgencConfig.
+	TerminalBackend string `yaml:"terminalBackend,omitempty"`
+}
+
+// Values accepted for terminalBackend.
+const (
+	TerminalBackendTmux = "tmux"
+	TerminalBackendRex  = "rex"
+)
+
+// GetTerminalBackend returns the configured terminal backend, defaulting to
+// tmux when the key is unset.
+func (c *AgencConfig) GetTerminalBackend() string {
+	if c.TerminalBackend == "" {
+		return TerminalBackendTmux
+	}
+	return c.TerminalBackend
+}
+
+// ReadTerminalBackend returns the raw terminalBackend value from config.yml,
+// or "" when the file or the key is absent. It deliberately reads only that
+// key, without ReadAgencConfig's validation, so a mistake elsewhere in the
+// file (a bad cron, a non-canonical repo key) cannot change which backend the
+// server runs. The value itself is returned unvalidated; the caller decides
+// what an unknown one means. Only a file that cannot be read or is not YAML
+// at all is an error.
+func ReadTerminalBackend(agencDirpath string) (string, error) {
+	configFilepath := GetConfigFilepath(agencDirpath)
+	data, err := os.ReadFile(configFilepath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", stacktrace.Propagate(err, "failed to read config file '%s'", configFilepath)
+	}
+	var partial struct {
+		TerminalBackend string `yaml:"terminalBackend"`
+	}
+	if err := yaml.Unmarshal(data, &partial); err != nil {
+		return "", stacktrace.Propagate(err, "failed to parse terminalBackend from '%s'", configFilepath)
+	}
+	return partial.TerminalBackend, nil
+}
+
+// ValidateTerminalBackend returns an error unless v names a supported
+// terminal backend. Empty is rejected here because `config set` must name a
+// backend; the file-load path treats an empty value as "unset".
+func ValidateTerminalBackend(v string) error {
+	switch v {
+	case TerminalBackendTmux, TerminalBackendRex:
+		return nil
+	}
+	return stacktrace.NewError(
+		"terminalBackend must be %q or %q, got %q",
+		TerminalBackendTmux, TerminalBackendRex, v,
+	)
 }
 
 // GetPaletteTmuxKeybinding returns the tmux key for the command palette,
@@ -1211,6 +1276,12 @@ func ValidateAndPopulateDefaults(cfg *AgencConfig) error {
 	// validates the user's input directly and rejects 0 there.
 	if cfg.SessionTitleMaxWords != 0 {
 		if err := ValidateSessionTitleMaxWords(cfg.SessionTitleMaxWords); err != nil {
+			return err
+		}
+	}
+
+	if cfg.TerminalBackend != "" {
+		if err := ValidateTerminalBackend(cfg.TerminalBackend); err != nil {
 			return err
 		}
 	}

@@ -47,7 +47,7 @@ func TestFakeLinkedSessionsExcludesPool(t *testing.T) {
 	if _, ok := got[id]; ok {
 		t.Fatalf("pool-only pane %q present in LinkedSessions: %v", id, got)
 	}
-	panes, _ := f.ListMissionPanes()
+	panes, _ := f.ListMissionPanes(false)
 	if len(panes) != 1 || panes[0].PaneID != id {
 		t.Fatalf("ListMissionPanes = %v, want one pane %q", panes, id)
 	}
@@ -60,7 +60,7 @@ func TestFakeDestroyWindowRemovesPaneEverywhere(t *testing.T) {
 	if err := f.DestroyWindow(id); err != nil {
 		t.Fatalf("DestroyWindow: %v", err)
 	}
-	if panes, _ := f.ListMissionPanes(); len(panes) != 0 {
+	if panes, _ := f.ListMissionPanes(false); len(panes) != 0 {
 		t.Errorf("ListMissionPanes after destroy = %v, want empty", panes)
 	}
 	if got, _ := f.LinkedSessions(); len(got) != 0 {
@@ -164,8 +164,28 @@ func TestFakeRespawnNewIDMovesMembership(t *testing.T) {
 	if err := f.ShowWindow("new", "other", false); err != nil {
 		t.Errorf("ShowWindow on new ID: %v", err)
 	}
-	panes, _ := f.ListMissionPanes()
+	panes, _ := f.ListMissionPanes(false)
 	if len(panes) != 1 || panes[0].PaneID != "new" {
 		t.Errorf("ListMissionPanes = %v, want only new", panes)
+	}
+}
+
+func TestFakeSessionOfPane(t *testing.T) {
+	f := NewFake()
+	id, _ := f.CreatePoolWindow("abc", "cmd")
+
+	if got, err := f.SessionOfPane(id); err != nil || got != f.PoolName {
+		t.Errorf("hidden pane: SessionOfPane = %q, %v; want pool %q", got, err, f.PoolName)
+	}
+	_ = f.ShowWindow(id, "agenc", false)
+	if got, err := f.SessionOfPane(id); err != nil || got != "agenc" {
+		t.Errorf("shown pane: SessionOfPane = %q, %v; want agenc", got, err)
+	}
+	if _, err := f.SessionOfPane("nope"); err == nil {
+		t.Error("unknown pane: want error")
+	}
+	f.Err["SessionOfPane"] = errors.New("boom")
+	if _, err := f.SessionOfPane(id); err == nil {
+		t.Error("injected error: want error")
 	}
 }

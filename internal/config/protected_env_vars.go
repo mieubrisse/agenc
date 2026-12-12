@@ -48,6 +48,13 @@ const ClaudeConfigDirEnvVar = "CLAUDE_CONFIG_DIR"
 // could reach sideways into a PEER mission's lifecycle, including stopping it.
 // A registry built only from append-sites would have omitted exactly those three.
 //
+// RexBlockEnvVar (REX_BLOCK) is in the list for the same reason. Rex sets it in
+// every block, and outside tmux the CLI sends it as the calling pane, from which
+// the server resolves the session that attach and detach act on
+// (getCallerTarget in cmd/mission_helpers.go). It is re-applied from the
+// wrapper's own environment, which Rex set, so the mission's Claude keeps the
+// true block ID; under tmux it is absent and stays absent.
+//
 // WHICH MECHANISM PROTECTS WHICH NAME differs, because AgenC does not set all of
 // these on every install. Measured on the real production install: a mission's
 // Claude has only AGENC_MISSION_SOURCE and AGENC_MISSION_UUID.
@@ -89,9 +96,9 @@ const ClaudeConfigDirEnvVar = "CLAUDE_CONFIG_DIR"
 // WHAT THE SCAN DOES NOT SEE. A name that reaches the code only in one of these
 // shapes is NOT held to this list by any test, and has to be added by hand:
 //
-//   - A name outside the AGENC_ prefix. OAuthTokenEnvVar and
-//     ClaudeConfigDirEnvVar are both outside it and are held only by the
-//     entries above, so a third such name would need the scan taught about it.
+//   - A name outside the AGENC_ prefix. OAuthTokenEnvVar, ClaudeConfigDirEnvVar
+//     and RexBlockEnvVar are outside it and are held only by their entries
+//     here, so another such name would need the scan taught about it.
 //     CLAUDE_CONFIG_DIR, the most serious entry here, was caught by human review,
 //     not by a test.
 //   - A name assembled at run time rather than written whole: "AGENC_" + suffix,
@@ -153,6 +160,7 @@ var ProtectedEnvVars = []string{
 	TestEnvVar,
 	CallingMissionUUIDEnvVar,
 	CallingSessionNameEnvVar,
+	RexBlockEnvVar,
 	CallingPaneIDEnvVar,
 	OAuthTokenEnvVar,
 	ClaudeConfigDirEnvVar,

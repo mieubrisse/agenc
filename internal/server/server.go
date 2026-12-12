@@ -16,6 +16,7 @@ import (
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
 	"github.com/odyssey/agenc/internal/launchd"
+	"github.com/odyssey/agenc/internal/rex"
 	"github.com/odyssey/agenc/internal/terminal"
 	"github.com/odyssey/agenc/internal/tmux"
 	"github.com/odyssey/agenc/internal/version"
@@ -121,10 +122,38 @@ func NewServer(agencDirpath string, socketPath string, logger *log.Logger) *Serv
 		agencDirpath:             agencDirpath,
 		socketPath:               socketPath,
 		logger:                   logger,
-		terminal:                 tmux.NewBackend(config.GetPoolSessionName(agencDirpath), logger),
+		terminal:                 newTerminalBackend(agencDirpath, logger),
 		cronSyncer:               NewCronSyncer(agencDirpath),
 		repoUpdateCh:             make(chan repoUpdateRequest, repoUpdateChannelSize),
 		writeableCopyReconcileCh: make(chan writeableCopyReconcileRequest, writeableCopyReconcileChannelSize),
+	}
+}
+
+// newTerminalBackend builds the backend config.yml's terminalBackend names.
+// It is read once, here at server construction, so changing the key takes
+// effect only after `agenc server stop` (the next command restarts the server).
+//
+// Only that one key is read (config.ReadTerminalBackend), never the full
+// validated config: a Rex user with an unrelated config mistake must not get
+// a tmux server, whose startup pane reconciliation would clear every Rex pane
+// and orphan the missions. tmux is the default; a missing, unknown or
+// unreadable value logs a warning and falls back to tmux.
+func newTerminalBackend(agencDirpath string, logger *log.Logger) terminal.Backend {
+	poolSessionName := config.GetPoolSessionName(agencDirpath)
+	backend, err := config.ReadTerminalBackend(agencDirpath)
+	if err != nil {
+		logger.Printf("Warning: could not read terminalBackend from config, using tmux: %v", err)
+		return tmux.NewBackend(poolSessionName, logger)
+	}
+	switch backend {
+	case config.TerminalBackendRex:
+		logger.Printf("Terminal backend: rex")
+		return rex.NewBackend(poolSessionName, logger)
+	case "", config.TerminalBackendTmux:
+		return tmux.NewBackend(poolSessionName, logger)
+	default:
+		logger.Printf("Warning: unknown terminalBackend %q, using tmux", backend)
+		return tmux.NewBackend(poolSessionName, logger)
 	}
 }
 

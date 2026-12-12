@@ -141,7 +141,8 @@ func TestLinkedPaneIDsDegradesToEmptyOnError(t *testing.T) {
 }
 
 // findTmuxExecCalls returns the positions of every exec.Command or
-// exec.CommandContext call whose command argument is the string literal "tmux".
+// exec.CommandContext call whose command argument is the string literal "tmux"
+// or "rex": both terminal multiplexers are reached only through s.terminal.
 // exec.CommandContext takes the context first, so its command is argument 1.
 func findTmuxExecCalls(fset *token.FileSet, file *ast.File) []string {
 	var hits []string
@@ -172,7 +173,7 @@ func findTmuxExecCalls(fset *token.FileSet, file *ast.File) []string {
 		if !ok || lit.Kind != token.STRING {
 			return true
 		}
-		if value, err := strconv.Unquote(lit.Value); err == nil && value == "tmux" {
+		if value, err := strconv.Unquote(lit.Value); err == nil && (value == "tmux" || value == "rex") {
 			hits = append(hits, fset.Position(call.Pos()).String())
 		}
 		return true
@@ -182,22 +183,22 @@ func findTmuxExecCalls(fset *token.FileSet, file *ast.File) []string {
 
 // TestNoTmuxExecInServerPackage guards the seam: mission pane and window
 // operations go through s.terminal, so no non-test file in this package may run
-// tmux directly.
+// tmux or rex directly.
 //
 // Blind spot: it catches only a literal exec.Command or exec.CommandContext
-// call whose command is the string "tmux" inside internal/server. tmux reached
-// through a helper package or through a variable passes it.
+// call whose command is the string "tmux" or "rex" inside internal/server.
+// Either reached through a helper package or through a variable passes it.
 func TestNoTmuxExecInServerPackage(t *testing.T) {
 	// Positive control: the scanner must catch a direct tmux exec, or an empty
 	// result below proves nothing.
-	controlSrc := "package x\nimport \"os/exec\"\nfunc f() { exec.Command(\"tmux\", \"ls\"); exec.CommandContext(nil, \"tmux\") }\n"
+	controlSrc := "package x\nimport \"os/exec\"\nfunc f() { exec.Command(\"tmux\", \"ls\"); exec.CommandContext(nil, \"tmux\"); exec.Command(\"rex\", \"ls\"); exec.CommandContext(nil, \"rex\"); exec.Command(\"rexx\") }\n"
 	controlFset := token.NewFileSet()
 	controlFile, err := parser.ParseFile(controlFset, "control.go", controlSrc, 0)
 	if err != nil {
 		t.Fatalf("failed to parse control snippet: %v", err)
 	}
-	if hits := findTmuxExecCalls(controlFset, controlFile); len(hits) != 2 {
-		t.Fatalf("scanner missed the control snippet's tmux execs: got %v", hits)
+	if hits := findTmuxExecCalls(controlFset, controlFile); len(hits) != 4 {
+		t.Fatalf("scanner did not catch exactly the control snippet's four tmux and rex execs: got %v", hits)
 	}
 
 	entries, err := os.ReadDir(".")
@@ -223,7 +224,7 @@ func TestNoTmuxExecInServerPackage(t *testing.T) {
 		t.Fatal("scanned no source files; the guard is not looking at the package")
 	}
 	for _, v := range violations {
-		t.Errorf("direct tmux exec in internal/server (route it through s.terminal): %s", v)
+		t.Errorf("direct tmux or rex exec in internal/server (route it through s.terminal): %s", v)
 	}
 }
 
@@ -295,5 +296,29 @@ func TestReloadErrorLeavesPaneIDUnchanged(t *testing.T) {
 	}
 	if after.TmuxPane == nil || *after.TmuxPane != "42" {
 		t.Errorf("stored pane ID changed to %v, want 42", after.TmuxPane)
+	}
+}
+
+// TestRequiredCallerSessionEmptyWithoutErrorIsWorded checks that a backend
+// which reports an empty session with no error yields a readable message,
+// not one ending in "<nil>".
+func TestRequiredCallerSessionEmptyWithoutErrorIsWorded(t *testing.T) {
+	srv := newIdleTimeoutTestServer(t)
+	fake := terminal.NewFake()
+	fake.PoolName = "" // a pool pane then reports session "" with no error
+	srv.terminal = fake
+	paneID, err := fake.CreatePoolWindow("m", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = srv.resolveRequiredCallerSession("", paneID)
+	if err == nil {
+		t.Fatal("expected an error for an empty session")
+	}
+	if strings.Contains(err.Error(), "<nil>") {
+		t.Errorf("error mentions <nil>: %q", err.Error())
+	}
+	if !strings.Contains(err.Error(), paneID) {
+		t.Errorf("error does not name the pane: %q", err.Error())
 	}
 }

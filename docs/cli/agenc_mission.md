@@ -12,7 +12,7 @@ Manage agent missions
 
 * [agenc](agenc.md)	 - The AgenC — agent mission management CLI
 * [agenc mission archive](agenc_mission_archive.md)	 - Stop and archive one or more missions
-* [agenc mission attach](agenc_mission_attach.md)	 - Attach a mission to the current tmux session
+* [agenc mission attach](agenc_mission_attach.md)	 - Attach a mission to your current session
 * [agenc mission detach](agenc_mission_detach.md)	 - Detach a mission from the current tmux session
 * [agenc mission inspect](agenc_mission_inspect.md)	 - Print information about a mission
 * [agenc mission ls](agenc_mission_ls.md)	 - List active missions

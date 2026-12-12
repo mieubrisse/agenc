@@ -21,7 +21,7 @@ func (s *Server) reconcilePaneIDs() {
 	}
 
 	// Step 2: Query agenc-pool for (paneID, panePID) pairs
-	poolPanes, err := s.terminal.ListMissionPanes()
+	poolPanes, err := s.terminal.ListMissionPanes(true)
 	if err != nil {
 		s.logger.Printf("Pane reconciliation: pool session not available (%v), skipping", err)
 		return

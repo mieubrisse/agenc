@@ -13,6 +13,7 @@ type Fake struct {
 	Err          map[string]error // returned by the method of that name, when set
 	RespawnNewID string           // returned by RespawnPane; empty means the input pane ID
 	NotSolePane  map[string]bool  // panes for which SetTitle reports applied=false
+	PoolName     string           // session SessionOfPane reports for a pane no user session shows
 
 	Titles    map[string]string   // paneID -> last applied title
 	Keys      map[string][]string // paneID -> every key sent
@@ -28,6 +29,7 @@ var _ Backend = (*Fake)(nil)
 // NewFake returns an empty Fake.
 func NewFake() *Fake {
 	return &Fake{
+		PoolName:    "pool",
 		Err:         map[string]error{},
 		NotSolePane: map[string]bool{},
 		Titles:      map[string]string{},
@@ -98,7 +100,7 @@ func (f *Fake) PaneExists(paneID string) bool {
 	return f.pool[paneID]
 }
 
-func (f *Fake) ListMissionPanes() ([]PaneInfo, error) {
+func (f *Fake) ListMissionPanes(withPIDs bool) ([]PaneInfo, error) {
 	if err := f.call("ListMissionPanes"); err != nil {
 		return nil, err
 	}
@@ -109,6 +111,26 @@ func (f *Fake) ListMissionPanes() ([]PaneInfo, error) {
 	}
 	sort.Slice(panes, func(i, j int) bool { return panes[i].PaneID < panes[j].PaneID })
 	return panes, nil
+}
+
+func (f *Fake) SessionOfPane(paneID string) (string, error) {
+	if err := f.call("SessionOfPane"); err != nil {
+		return "", err
+	}
+	if !f.pool[paneID] {
+		return "", fmt.Errorf("no such pane %q", paneID)
+	}
+	var shown []string
+	for session, panes := range f.sessions {
+		if panes[paneID] {
+			shown = append(shown, session)
+		}
+	}
+	if len(shown) == 0 {
+		return f.PoolName, nil
+	}
+	sort.Strings(shown)
+	return shown[0], nil
 }
 
 func (f *Fake) LinkedSessions() (map[string][]string, error) {

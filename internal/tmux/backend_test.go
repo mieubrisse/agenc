@@ -81,3 +81,20 @@ func TestRespawnPaneRestoresRemainOnExitWhenStopFails(t *testing.T) {
 		t.Fatalf("remain-on-exit off not restored: %v", calls)
 	}
 }
+
+func TestSessionOfPaneAsksTmuxForTheSessionName(t *testing.T) {
+	b := NewBackend("agenc-pool", testLogger{})
+	var calls []string
+	b.run = func(args ...string) ([]byte, error) {
+		calls = append(calls, strings.Join(args, " "))
+		return []byte("agenc\n"), nil
+	}
+	got, err := b.SessionOfPane("42")
+	if err != nil || got != "agenc" {
+		t.Fatalf("SessionOfPane = %q, %v; want agenc", got, err)
+	}
+	want := []string{"display-message -p -t %42 #{session_name}"}
+	if !reflect.DeepEqual(calls, want) {
+		t.Fatalf("tmux calls = %v, want %v", calls, want)
+	}
+}

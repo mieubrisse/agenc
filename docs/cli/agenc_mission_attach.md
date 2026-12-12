@@ -1,12 +1,12 @@
 ## agenc mission attach
 
-Attach a mission to the current tmux session
+Attach a mission to your current session
 
 ### Synopsis
 
-Attach a mission to the current tmux session.
+Attach a mission to your current session (tmux, or Rex when terminalBackend is rex).
 
-Links the mission's tmux window into your session and focuses it.
+Shows the mission's window in your session and focuses it.
 If the mission is already linked, just focuses the window.
 Stopped missions are automatically resumed; archived missions are unarchived first.
 
@@ -22,7 +22,7 @@ agenc mission attach [mission-id] [flags]
 
 ```
   -h, --help       help for attach
-      --no-focus   don't focus the mission's tmux window after attaching
+      --no-focus   don't focus the mission's window after attaching
 ```
 
 ### SEE ALSO

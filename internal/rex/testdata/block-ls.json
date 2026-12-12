@@ -1,0 +1,13 @@
+{
+  "blocks": [
+    {
+      "block_id": "block:01a26bf5-480b-7e44-aada-b7da56da3f2d",
+      "label": "shell",
+      "creator_name": "com.superlogical.terminal",
+      "flavor": "com.superlogical.terminal.shell",
+      "host_id": "b7c338e4-75e0-44fa-81e2-6b9b84b0070b",
+      "placement": "placed",
+      "window_id": "window:01a26bf5-481f-79d3-ab0f-829d14728455"
+    }
+  ]
+}

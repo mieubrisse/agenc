@@ -221,15 +221,25 @@ func (b *Backend) PaneExists(paneID string) bool {
 }
 
 // ListMissionPanes queries tmux for all panes in the pool session (every pane
-// created by CreatePoolWindow that is still alive, wherever it is shown) and returns
-// their pane IDs (without "%" prefix) and process PIDs. Panes whose PID does
-// not parse are dropped.
-func (b *Backend) ListMissionPanes() ([]terminal.PaneInfo, error) {
+// created by CreatePoolWindow that is still alive, wherever it is shown) and
+// returns their pane IDs (without "%" prefix) and process PIDs. Panes whose PID
+// does not parse are dropped. tmux returns PIDs in the same call, so withPIDs
+// is ignored.
+func (b *Backend) ListMissionPanes(withPIDs bool) ([]terminal.PaneInfo, error) {
 	output, err := b.run("list-panes", "-s", "-t", "="+b.poolSessionName, "-F", "#{pane_id} #{pane_pid}")
 	if err != nil {
 		return nil, fmt.Errorf("tmux list-panes failed: %w", err)
 	}
 	return parsePanePIDs(string(output)), nil
+}
+
+// SessionOfPane returns the name of the session tmux reports for the pane.
+func (b *Backend) SessionOfPane(paneID string) (string, error) {
+	output, err := b.run("display-message", "-p", "-t", "%"+paneID, "#{session_name}")
+	if err != nil {
+		return "", fmt.Errorf("tmux display-message failed: %w", err)
+	}
+	return strings.TrimSpace(string(output)), nil
 }
 
 // parsePanePIDs parses `list-panes -F "#{pane_id} #{pane_pid}"` output.

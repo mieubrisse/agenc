@@ -37,15 +37,16 @@ func runMissionDetach(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	tmuxSession := getCallingSessionName()
-	if tmuxSession == "" {
+	tmuxSession, callingPane := getCallerTarget()
+	if tmuxSession == "" && callingPane == "" {
 		return stacktrace.NewError(
 			"mission detach could not resolve your tmux session "+
-				"($%s unset and `tmux display-message` returned nothing). "+
+				"($%s unset and `tmux display-message` returned nothing) "+
+				"and is not running in a Rex block ($%s unset). "+
 				"If you're calling this from inside a Claude Code mission, "+
 				"the bash sandbox is likely blocking the tmux socket — "+
 				"retry with sandbox disabled.",
-			config.CallingSessionNameEnvVar)
+			config.CallingSessionNameEnvVar, rexBlockEnvVar)
 	}
 
 	input := strings.Join(args, " ")
@@ -61,10 +62,16 @@ func runMissionDetach(cmd *cobra.Command, args []string) error {
 			return stacktrace.Propagate(err, "failed to resolve mission ID")
 		}
 		fmt.Printf("Detaching mission: %s\n", database.ShortID(missionID))
-		if err := client.DetachMission(missionID, tmuxSession); err != nil {
+		if err := client.DetachMission(missionID, tmuxSession, callingPane); err != nil {
 			return stacktrace.Propagate(err, "failed to detach mission")
 		}
 		return nil
+	}
+
+	// The picker filters by asking tmux which panes the session shows, so it
+	// works only under tmux. Under Rex, detach takes a mission ID.
+	if tmuxSession == "" {
+		return stacktrace.NewError("the detach picker needs a tmux session; outside tmux, pass a mission ID: agenc mission detach <id>")
 	}
 
 	// No args: list linked missions and show fzf picker. The session resolved
@@ -100,7 +107,7 @@ func runMissionDetach(cmd *cobra.Command, args []string) error {
 	missionID := result.Items[0].MissionID
 	fmt.Printf("Detaching mission: %s\n", database.ShortID(missionID))
 
-	if err := client.DetachMission(missionID, tmuxSession); err != nil {
+	if err := client.DetachMission(missionID, tmuxSession, callingPane); err != nil {
 		return stacktrace.Propagate(err, "failed to detach mission")
 	}
 

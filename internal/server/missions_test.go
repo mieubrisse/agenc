@@ -240,3 +240,47 @@ func TestTmuxEnvPrefix_ClaudeConfigDirAbsentWhenUnset(t *testing.T) {
 		t.Errorf("expected no CLAUDE_CONFIG_DIR in prefix when env is unset, got %q", prefix)
 	}
 }
+
+// TestBuildWrapperResumeCmd_ExecsTheWrapper checks that the resume command
+// execs the agenc binary exactly once, directly before its quoted path, with
+// and without the env-export prefix. Without exec, /bin/sh stays as the pane's
+// process after an "export ...;" prefix, so pane reconciliation, which matches
+// the pane's PID against the wrapper's, never finds the wrapper.
+func TestBuildWrapperResumeCmd_ExecsTheWrapper(t *testing.T) {
+	agencBinpath, err := os.Executable()
+	if err != nil {
+		t.Fatalf("failed to resolve test binary: %v", err)
+	}
+	homeDir, err := os.UserHomeDir()
+	if err != nil {
+		t.Skipf("cannot determine home dir: %v", err)
+	}
+	tests := []struct {
+		name       string
+		dirpath    string
+		wantPrefix bool
+	}{
+		{name: "with prefix", dirpath: "/tmp/agenc-test", wantPrefix: true},
+		{name: "without prefix", dirpath: homeDir + "/.agenc", wantPrefix: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			s := &Server{agencDirpath: tt.dirpath}
+			prefix := s.tmuxEnvPrefix()
+			if (prefix != "") != tt.wantPrefix {
+				t.Fatalf("precondition: prefix %q, wantPrefix %v", prefix, tt.wantPrefix)
+			}
+			cmd, err := s.buildWrapperResumeCmd("mission-id-123", "exec me")
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			want := prefix + "exec '" + agencBinpath + "' mission resume --run-wrapper mission-id-123 --prompt 'exec me'"
+			if cmd != want {
+				t.Errorf("command mismatch\n got: %q\nwant: %q", cmd, want)
+			}
+			if n := strings.Count(cmd, "exec '"); n != 1 {
+				t.Errorf("expected exactly one exec, got %d in %q", n, cmd)
+			}
+		})
+	}
+}

@@ -331,20 +331,21 @@ func (c *Client) NotifyClaudeIdle(id string) error {
 }
 
 // AttachMission ensures the mission's wrapper is running in the pool and links
-// the pool window into the given tmux session. The caller is responsible for
-// supplying the session the user is currently attached to — pane-ID-based
-// resolution is not used here because a mission's pane can be linked into
-// multiple sessions.
-func (c *Client) AttachMission(id string, tmuxSession string, noFocus bool) error {
-	body := AttachRequest{TmuxSession: tmuxSession, NoFocus: noFocus}
+// the pool window into the caller's session. Under tmux the caller supplies the
+// session the user is currently attached to — pane-ID-based resolution is not
+// used there because a mission's pane can be linked into multiple sessions.
+// With no tmux session, the caller supplies its own pane (callingPane, the Rex
+// block) and the server resolves its session.
+func (c *Client) AttachMission(id string, tmuxSession string, callingPane string, noFocus bool) error {
+	body := AttachRequest{TmuxSession: tmuxSession, CallingPane: callingPane, NoFocus: noFocus}
 	return c.Post("/missions/"+id+"/attach", body, nil)
 }
 
-// DetachMission unlinks the mission's pool window from the given tmux session.
-// The wrapper keeps running in the pool. Same session-resolution caveat as
+// DetachMission unlinks the mission's pool window from the caller's session.
+// The wrapper keeps running in the pool. Same session-resolution rules as
 // AttachMission.
-func (c *Client) DetachMission(id string, tmuxSession string) error {
-	body := DetachRequest{TmuxSession: tmuxSession}
+func (c *Client) DetachMission(id string, tmuxSession string, callingPane string) error {
+	body := DetachRequest{TmuxSession: tmuxSession, CallingPane: callingPane}
 	return c.Post("/missions/"+id+"/detach", body, nil)
 }
 
