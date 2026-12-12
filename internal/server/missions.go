@@ -8,7 +8,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"syscall"
@@ -177,7 +176,7 @@ func (s *Server) enrichMissionWithSessionTitle(m *database.Mission) {
 // query for the linked-pane set. If tmux is unreachable the set is empty and
 // every mission is reported unattached.
 func (s *Server) markMissionsAttached(missions []*database.Mission) {
-	linkedPanes := getLinkedPaneIDs(s.getPoolSessionName())
+	linkedPanes := s.linkedPaneIDs()
 	for _, m := range missions {
 		m.IsAttached = computeMissionAttached(m.TmuxPane, linkedPanes)
 	}
@@ -774,8 +773,7 @@ func (s *Server) resolveLinkSessions(req CreateMissionRequest) []string {
 			s.logger.Printf("Warning: parent mission %s has no tmux pane, child spawning pool-only", database.ShortID(req.SourceID))
 			return nil
 		}
-		poolName := s.getPoolSessionName()
-		sessions := getLinkedPaneSessions(poolName)[*parent.TmuxPane]
+		sessions := s.linkedPaneSessions()[*parent.TmuxPane]
 		if len(sessions) == 0 {
 			s.logger.Printf("Info: parent mission %s is pool-only, child spawning pool-only", database.ShortID(req.SourceID))
 			return nil
@@ -804,7 +802,7 @@ func (s *Server) spawnWrapper(missionRecord *database.Mission, req CreateMission
 	}
 
 	// Create the wrapper window in the pool
-	_, paneID, err := s.createPoolWindow(missionRecord.ID, resumeCmd)
+	paneID, err := s.terminal.CreatePoolWindow(database.ShortID(missionRecord.ID), resumeCmd)
 	if err != nil {
 		return fmt.Errorf("failed to create pool window: %w", err)
 	}
@@ -816,12 +814,9 @@ func (s *Server) spawnWrapper(missionRecord *database.Mission, req CreateMission
 
 	if !req.Headless {
 		for _, session := range s.resolveLinkSessions(req) {
-			if err := linkPoolWindowByPane(paneID, session); err != nil {
+			if err := s.terminal.ShowWindow(paneID, session, !req.NoFocus); err != nil {
 				s.logger.Printf("Warning: failed to link child %s into session %s: %v (continuing)", missionRecord.ShortID, session, err)
 				continue
-			}
-			if !req.NoFocus {
-				focusPaneInSession(paneID, session)
 			}
 		}
 	}
@@ -860,7 +855,7 @@ func (s *Server) handleStopMission(w http.ResponseWriter, r *http.Request) error
 
 	// Clean up pool window (may already be gone if wrapper exited cleanly)
 	if missionRecord.TmuxPane != nil {
-		s.destroyPoolWindow(*missionRecord.TmuxPane)
+		_ = s.terminal.DestroyWindow(*missionRecord.TmuxPane)
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"status": "stopped"})
@@ -928,7 +923,7 @@ func (s *Server) handleDeleteMission(w http.ResponseWriter, r *http.Request) err
 		s.logger.Printf("Warning: failed to stop wrapper for mission %s: %v", id, err)
 	}
 	if missionRecord.TmuxPane != nil {
-		s.destroyPoolWindow(*missionRecord.TmuxPane)
+		_ = s.terminal.DestroyWindow(*missionRecord.TmuxPane)
 	}
 
 	// Prune the mission's agent-dir trust entry from the real ~/.claude.json (or
@@ -1046,7 +1041,7 @@ func (s *Server) handleReloadMission(w http.ResponseWriter, r *http.Request) err
 
 	if hasLivePane {
 		paneID := *missionRecord.TmuxPane
-		if err := s.reloadMissionInTmux(missionRecord, paneID, req.Prompt); err != nil {
+		if err := s.reloadMissionInPlace(missionRecord, paneID, req.Prompt); err != nil {
 			return newHTTPErrorf(http.StatusInternalServerError, "failed to reload mission: %s", err.Error())
 		}
 	} else {
@@ -1110,7 +1105,7 @@ func (s *Server) fireQueuedReload(missionID string) {
 	defer release()
 
 	paneID := *missionRecord.TmuxPane
-	if err := s.reloadMissionInTmux(missionRecord, paneID, prompt); err != nil {
+	if err := s.reloadMissionInPlace(missionRecord, paneID, prompt); err != nil {
 		s.logger.Printf("Pending reload: mission %s reload failed: %v", database.ShortID(missionID), err)
 	}
 }
@@ -1186,13 +1181,12 @@ func (s *Server) handleAttachMission(w http.ResponseWriter, r *http.Request) err
 	paneID := *missionRecord.TmuxPane
 
 	// Link the pool window into the caller's session if not already there.
-	if !isPaneInSession(paneID, tmuxSession) {
-		if err := linkPoolWindowByPane(paneID, tmuxSession); err != nil {
+	if !s.terminal.PaneInSession(paneID, tmuxSession) {
+		if err := s.terminal.ShowWindow(paneID, tmuxSession, !req.NoFocus); err != nil {
 			return newHTTPErrorf(http.StatusInternalServerError, "failed to link window: %s", err.Error())
 		}
-	}
-	if !req.NoFocus {
-		focusPaneInSession(paneID, tmuxSession)
+	} else if !req.NoFocus {
+		s.terminal.FocusWindow(paneID, tmuxSession)
 	}
 	s.reconcileTmuxWindowTitle(resolvedID)
 
@@ -1251,8 +1245,7 @@ func (s *Server) handleDetachMission(w http.ResponseWriter, r *http.Request) err
 	}
 	paneID := *missionRecord.TmuxPane
 
-	poolSessionName := s.getPoolSessionName()
-	linkedSessions := getLinkedPaneSessions(poolSessionName)[paneID]
+	linkedSessions := s.linkedPaneSessions()[paneID]
 	unlinkTargets := resolveUnlinkTargets(tmuxSession, linkedSessions)
 	if len(unlinkTargets) == 0 {
 		s.logger.Printf("Mission %s is linked into no session outside the pool; detach is a no-op", database.ShortID(resolvedID))
@@ -1262,7 +1255,7 @@ func (s *Server) handleDetachMission(w http.ResponseWriter, r *http.Request) err
 
 	var unlinkFailures []string
 	for _, unlinkTarget := range unlinkTargets {
-		if err := unlinkPoolWindowByPane(paneID, unlinkTarget); err != nil {
+		if err := s.terminal.HideWindow(paneID, unlinkTarget); err != nil {
 			unlinkFailures = append(unlinkFailures, fmt.Sprintf("'%s': %s", unlinkTarget, err.Error()))
 		}
 	}
@@ -1272,7 +1265,7 @@ func (s *Server) handleDetachMission(w http.ResponseWriter, r *http.Request) err
 
 	// Clean up any side shell panes the user created (via tmux split-window)
 	// so they don't linger in the pool after detach.
-	killExtraPanesInWindow(paneID, poolSessionName, s.logger)
+	s.terminal.KillOtherPanesInWindow(paneID)
 
 	s.logger.Printf("Detached mission %s from tmux session(s) %s", database.ShortID(resolvedID), strings.Join(unlinkTargets, ", "))
 	writeJSON(w, http.StatusOK, map[string]string{"status": "detached"})
@@ -1324,13 +1317,13 @@ func (s *Server) handleSendKeys(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	paneID := *missionRecord.TmuxPane
-	if !poolWindowExistsByPane(paneID, s.getPoolSessionName()) {
+	if !s.terminal.PaneExists(paneID) {
 		return newHTTPErrorf(http.StatusInternalServerError,
 			"mission %s has a stale pane reference — try: agenc mission reload %s",
 			shortID, shortID)
 	}
 
-	if err := sendKeysToPane(paneID, req.Keys); err != nil {
+	if err := s.terminal.SendKeys(paneID, req.Keys); err != nil {
 		return newHTTPErrorf(http.StatusInternalServerError, "%s", err.Error())
 	}
 
@@ -1352,7 +1345,7 @@ func (s *Server) ensureWrapperInPool(missionRecord *database.Mission) error {
 		if missionRecord.TmuxPane != nil {
 			paneID = *missionRecord.TmuxPane
 		}
-		if poolWindowExistsByPane(paneID, s.getPoolSessionName()) {
+		if paneID != "" && s.terminal.PaneExists(paneID) {
 			return nil
 		}
 		// Wrapper running but no pool window (orphan from before pool existed).
@@ -1366,7 +1359,7 @@ func (s *Server) ensureWrapperInPool(missionRecord *database.Mission) error {
 	if err != nil {
 		return err
 	}
-	poolWindowTarget, paneID, err := s.createPoolWindow(missionRecord.ID, resumeCmd)
+	paneID, err := s.terminal.CreatePoolWindow(database.ShortID(missionRecord.ID), resumeCmd)
 	if err != nil {
 		return fmt.Errorf("failed to create pool window: %w", err)
 	}
@@ -1377,7 +1370,7 @@ func (s *Server) ensureWrapperInPool(missionRecord *database.Mission) error {
 		s.logger.Printf("Warning: failed to store pane ID for mission %s: %v", database.ShortID(missionRecord.ID), err)
 	}
 
-	s.logger.Printf("Started wrapper in pool window %s for mission %s", poolWindowTarget, database.ShortID(missionRecord.ID))
+	s.logger.Printf("Started wrapper in pool pane %s for mission %s", paneID, database.ShortID(missionRecord.ID))
 	return nil
 }
 
@@ -1409,7 +1402,7 @@ func (s *Server) handleArchiveMission(w http.ResponseWriter, r *http.Request) er
 		s.logger.Printf("Warning: failed to stop wrapper for mission %s: %v", id, err)
 	}
 	if missionRecord.TmuxPane != nil {
-		s.destroyPoolWindow(*missionRecord.TmuxPane)
+		_ = s.terminal.DestroyWindow(*missionRecord.TmuxPane)
 	}
 
 	if err := s.db.ArchiveMission(resolvedID); err != nil {
@@ -1545,54 +1538,33 @@ func (s *Server) handleRecordPrompt(w http.ResponseWriter, r *http.Request) erro
 	return nil
 }
 
-// reloadMissionInTmux performs an in-place reload using tmux primitives.
-// When prompt is non-empty, it is threaded through the resume command and
-// fed to Claude's `-c` resume as an initial follow-up message.
-func (s *Server) reloadMissionInTmux(missionRecord *database.Mission, paneID string, prompt string) error {
-	targetPane := "%" + paneID
-
-	// Verify pane still exists
-	checkCmd := exec.Command("tmux", "display-message", "-p", "-t", targetPane, "#{pane_id}")
-	output, err := checkCmd.Output()
-	if err != nil || strings.TrimSpace(string(output)) != targetPane {
-		return fmt.Errorf("tmux pane %s no longer exists", paneID)
-	}
-
-	// Resolve window ID from pane ID
-	windowCmd := exec.Command("tmux", "display-message", "-p", "-t", targetPane, "#{window_id}")
-	output, err = windowCmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("failed to resolve window ID: %v", err)
-	}
-	windowID := strings.TrimSpace(string(output))
-
-	// Set remain-on-exit on
-	setCmd := exec.Command("tmux", "set-option", "-w", "-t", windowID, "remain-on-exit", "on")
-	if output, err := setCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("failed to set remain-on-exit: %v (output: %s)", err, string(output))
-	}
-
-	// Ensure cleanup
-	defer func() {
-		restoreCmd := exec.Command("tmux", "set-option", "-w", "-t", windowID, "remain-on-exit", "off")
-		_ = restoreCmd.Run() // best-effort cleanup; nothing to do if it fails
-	}()
-
-	// Stop wrapper
-	if err := s.stopWrapper(missionRecord.ID); err != nil {
-		return fmt.Errorf("failed to stop wrapper: %w", err)
-	}
-
-	// Respawn the pane
+// reloadMissionInPlace performs an in-place reload: the terminal backend
+// restarts the mission's pane with a fresh wrapper, stopping the old wrapper
+// first. When prompt is non-empty, it is threaded through the resume command
+// and fed to Claude's `-c` resume as an initial follow-up message. If the
+// backend hands back a different pane ID, it is persisted so the mission stays
+// joined to its window.
+func (s *Server) reloadMissionInPlace(missionRecord *database.Mission, paneID string, prompt string) error {
 	resumeCommand, err := s.buildWrapperResumeCmd(missionRecord.ID, prompt)
 	if err != nil {
 		return err
 	}
-	respawnCmd := exec.Command("tmux", "respawn-pane", "-k", "-t", targetPane, resumeCommand)
-	if output, err := respawnCmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("tmux respawn-pane failed: %v (output: %s)", err, string(output))
+
+	newPaneID, err := s.terminal.RespawnPane(paneID, resumeCommand, func() error {
+		if err := s.stopWrapper(missionRecord.ID); err != nil {
+			return fmt.Errorf("failed to stop wrapper: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		return err
 	}
 
+	if newPaneID != paneID {
+		if err := s.db.SetTmuxPane(missionRecord.ID, newPaneID); err != nil {
+			s.logger.Printf("Warning: failed to store new pane ID %s for mission %s: %v", newPaneID, database.ShortID(missionRecord.ID), err)
+		}
+	}
 	return nil
 }
 
@@ -1619,7 +1591,7 @@ func (s *Server) tmuxEnvPrefix() string {
 
 // buildWrapperResumeCmd constructs the shell command to resume a mission wrapper.
 // This is the single source of truth for the resume command format, used by
-// spawnWrapper, ensureWrapperInPool, and reloadMissionInTmux.
+// spawnWrapper, ensureWrapperInPool, and reloadMissionInPlace.
 func (s *Server) buildWrapperResumeCmd(missionID string, prompt string) (string, error) {
 	agencBinpath, err := os.Executable()
 	if err != nil {

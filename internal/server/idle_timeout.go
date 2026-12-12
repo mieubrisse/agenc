@@ -122,7 +122,7 @@ func (s *Server) runIdleTimeoutCycle() {
 	now := time.Now()
 	s.reapStalePaneIDs(missions, now)
 
-	linkedPaneIDs := getLinkedPaneIDs(s.getPoolSessionName())
+	linkedPaneIDs := s.linkedPaneIDs()
 
 	for _, m := range missions {
 		if !s.isWrapperRunning(m.ID) {
@@ -167,7 +167,7 @@ func (s *Server) runIdleTimeoutCycle() {
 
 		// Also destroy the pool window since the wrapper exited
 		if m.TmuxPane != nil {
-			s.destroyPoolWindow(*m.TmuxPane)
+			_ = s.terminal.DestroyWindow(*m.TmuxPane)
 		}
 	}
 }

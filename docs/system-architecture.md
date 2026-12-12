@@ -95,7 +95,7 @@ Current endpoints:
 - `POST /missions/{id}/detach` — unlink the mission's pool window from the caller's `tmux_session`, falling back to every session the window is linked into when the caller's session does not hold it (wrapper keeps running)
 - `POST /missions/{id}/stop` — stop a mission's wrapper process and clean up pool window
 - `DELETE /missions/{id}` — stop wrapper, clean up pool window and directory, delete from DB
-- `POST /missions/{id}/reload` — in-place reload via tmux respawn-pane
+- `POST /missions/{id}/reload` — in-place reload via the terminal backend's `RespawnPane` (tmux: respawn-pane)
 - `POST /missions/{id}/archive` — stop and archive a mission
 - `POST /missions/{id}/unarchive` — set a mission back to active
 - `POST /missions/{id}/heartbeat` — update a mission's `last_heartbeat` timestamp; also updates `last_user_prompt_at` if included in the payload
@@ -229,8 +229,8 @@ The FTS5 virtual table `mission_search_index` stores indexed conversation text w
 
 The `agenc-pool` tmux session is a background session that holds all wrapper windows. This enables the attach/detach model — wrappers run in the pool regardless of whether the user is viewing them.
 
-- Pool management: `internal/server/pool.go`
-- Created on server startup via `ensurePoolSession()`
+- Pool management: mission-level pool logic in `internal/server/pool.go` (unlink-target resolution, attached-mission counting) over the terminal backend; the tmux operations themselves live in `internal/tmux/backend.go`
+- Created on server startup via the backend's `EnsurePool()`
 - Each mission gets a window named with the short mission ID
 - `link-window` / `unlink-window` are used to show/hide missions in the user's tmux session
 - Pool windows are auto-cleaned when wrappers exit or are stopped
@@ -250,7 +250,7 @@ So AgenC refuses instead, and says why:
 - `TestOnlyServerOwnershipBuildsServerCreatingCommands` parses every Go file in the repository and fails if a string literal outside that one file names any of the three. It parses rather than greps so it catches the command embedded in a shell string (`"tmux new-session -d"`, the form keybinding and palette commands are built in) as well as passed as its own argument, without flagging comments that merely name it. It does not catch a command assembled by concatenation, which is a deliberate-evasion case rather than the mistake being defended against. The rule is enforced rather than documented, for the same reason `TestProtectedEnvVarsCoversEveryAgencEnvVar` exists: a convention nobody can see being broken is not a convention.
 - Mission creation checks for a running server before writing anything (`internal/server/tmux_server_precondition.go`), so a refusal leaves no half-created mission. When the request came from a cron, it also writes a `tmux.no-server` notification — a cron's stderr goes to a launchd log file, so a notification is the only surface the user actually sees.
 - Stash restore checks the same precondition before it resolves a stash (`internal/server/handle_stash.go`). It has to: the restore deletes the stash file once it finishes, so without the check a restore into a serverless world reported "Restored 0 mission(s)", exited 0, and deleted the stash, with the explanation going only to the daemon log. That path is also step 4 of the hand-the-server-back recipe below, where running it a moment early is the likeliest mistake.
-- The server-startup call to `ensurePoolSession()` stays a logged warning. The daemon still comes up and serves everything that does not need a pane; the pool session gets created later by `createPoolWindow` once a terminal-owned server exists.
+- The server-startup call to the backend's `EnsurePool()` stays a logged warning. The daemon still comes up and serves everything that does not need a pane; the pool session gets created later by the backend's `CreatePoolWindow` once a terminal-owned server exists.
 
 Guaranteeing a terminal-owned server exists after a reboot is the user's environment to arrange (a terminal startup command, a login item), not AgenC's to do. AgenC's responsibility ends at refusing loudly.
 
@@ -405,6 +405,7 @@ Directory Structure
 │   ├── claudeconfig/             # Claude configuration building
 │   ├── server/                   # HTTP API server (unix socket)
 │   ├── tmux/                     # Tmux keybindings generation
+│   ├── terminal/                 # Terminal backend interface and in-memory fake
 │   ├── wrapper/                  # Claude child process management
 │   ├── history/                  # Prompt extraction from history.jsonl
 │   ├── session/                  # Session name resolution and transcript access
@@ -511,10 +512,10 @@ Claude configuration building.
 
 HTTP API server that listens on a unix socket. Serves mission lifecycle endpoints and runs background maintenance loops.
 
-- `server.go` — `Server` struct, `NewServer`, `Run` (starts HTTP listener, background loops, graceful shutdown on context cancellation), `registerRoutes`, `handleHealth`
+- `server.go` — `Server` struct (its `terminal` field is the `terminal.Backend` that mission pane and window operations go through; `NewServer` sets the tmux backend), `NewServer`, `Run` (starts HTTP listener, background loops, graceful shutdown on context cancellation), `registerRoutes`, `handleHealth`
 - `process.go` — server lifecycle: `ForkServer` (re-executes binary as detached process via setsid), `ReadPID`, `IsRunning`, `IsProcessRunning`, `StopServer` (SIGTERM then SIGKILL), `IsServerProcess` (env var check)
 - `client.go` — `Client` struct with `Get`, `Post`, `Delete`, `Patch` methods for CLI-to-server and wrapper-to-server communication over the unix socket. High-level API: `ListMissions`, `GetMission`, `CreateMission`, `UpdateMission`, `StopMission`, `DeleteMission`, `ArchiveMission`, `UnarchiveMission`, `Heartbeat`, `RecordPrompt`, `ReloadMission`, `ListRepos`, `AddRepo`, `RemoveRepo`, `ListCrons`, `CreateCron`, `UpdateCron`, `DeleteCron`
-- `missions.go` — mission CRUD endpoints, wrapper process management (stop/reload/delete), tmux in-place reload, transient field enrichment (queries each running wrapper's `GET /status` endpoint for `ClaudeState`, checks `.adjutant` marker for `IsAdjutant`)
+- `missions.go` — mission CRUD endpoints, wrapper process management (stop/reload/delete), in-place reload (`reloadMissionInPlace`: `RespawnPane` stops the old wrapper and restarts the pane, and a changed pane ID is persisted), transient field enrichment (queries each running wrapper's `GET /status` endpoint for `ClaudeState`, checks `.adjutant` marker for `IsAdjutant`)
 - `repos.go` — repo management endpoints (`GET /repos` list with synced status, `POST /repos` clone and configure, `DELETE /repos/` remove from disk and config) and push-event endpoint (enqueues repo update, returns 202 Accepted)
 - `repo_update_worker.go` — centralized repo update worker goroutine: processes update requests, runs `ForceUpdateRepo`, executes `postUpdateHook` when HEAD changes
 - `errors.go` — `writeError`, `writeJSON` helper functions for consistent JSON responses
@@ -524,12 +525,13 @@ HTTP API server that listens on a unix socket. Serves mission lifecycle endpoint
 - `handle_cron_logs.go` — cron log endpoint (`GET /crons/{id}/logs`)
 - `cron_syncer.go` — cron syncer: synchronizes `config.yml` cron jobs to macOS launchd plists in `~/Library/LaunchAgents/`, reconciles orphaned plists on startup, skips writes and reloads when plist content is unchanged
 - `config_watcher.go` — config watcher loop (fsnotify on `config.yml`, debounced, updates cached `AgencConfig` via `atomic.Pointer`, triggers cron sync to launchd plists, and reconciles writeable-copy watchers)
+- `pool.go` — mission-level pool logic over the terminal backend: `resolveUnlinkTargets`, `computeMissionAttached`, `countAttachedToNonPool`, `isMissionAttachedToNonPool`, and `linkedPaneIDs` / `linkedPaneSessions` (derived from the backend's `LinkedSessions`, empty on failure). No file in this package runs tmux directly; `TestNoTmuxExecInServerPackage` enforces that
 - `keybindings_writer.go` — keybindings writer loop (writes and sources tmux keybindings file on a fixed interval)
 - `session_scanner.go` — file watcher loop (3-second interval, discovers JSONL files via tmux pool + backfills NULL file sizes, updates `known_file_size`) plus shared scan helpers used by the custom-title and auto-summary loops: `scanJSONLForCustomTitle` (reads new bytes for `custom-title` metadata) and `scanJSONLForFirstUserMessage` (early-returns on the first user-role string-content line, skipping array-content tool-result / multimodal lines)
 - `custom_title_loop.go` — custom-title loop (3-second interval; atomically writes `custom_title` and advances `last_custom_title_scan_offset` together; triggers tmux title reconciliation when the title changes)
 - `auto_summary_loop.go` — auto-summary loop (3-second interval; on first-user-message hit, invokes the Haiku helper and atomically writes `auto_summary` + advances `last_auto_summary_scan_offset` on success; Haiku failures leave the offset untouched so the session is retried on the next cycle)
 - `session_summarizer.go` — Haiku helper used by the auto-summary loop: `generateSessionSummary` calls Claude Haiku via the `claude --print --model <haiku>` CLI subprocess to produce a short description from the first user prompt, and `buildSummarizerSystemPrompt` constructs the system prompt. Uses the Claude CLI rather than a direct API call to avoid requiring users to configure an API key
-- `tmux.go` — tmux window title reconciliation: idempotent convergence of tmux window names using the priority chain (custom_title > agenc_custom_title > auto_summary > repo name > short ID), with sole-pane guard. Prepends per-mission emoji (from config, or hardcoded 🤖 for adjutant / 🦀 for blank missions) with fixed-column-4 padding via `go-runewidth`
+- `tmux.go` — tmux window title reconciliation: idempotent convergence of tmux window names using the priority chain (custom_title > agenc_custom_title > auto_summary > repo name > short ID), with sole-pane guard (applied by the backend's `SetTitle`). Prepends per-mission emoji (from config, or hardcoded 🤖 for adjutant / 🦀 for blank missions) with fixed-column-4 padding via `go-runewidth`
 - `sessions.go` — session HTTP handlers: list sessions by mission, update session fields (agenc_custom_title) with automatic title reconciliation
 - `notifications_handlers.go` — notifications CRUD endpoints (`POST /notifications`, `GET /notifications`, `GET /notifications/{id}`, `POST /notifications/{id}/read`, `GET /notifications/unread-count`); body-size cap. Cron-source missions auto-create a `cron.triggered` notification linked to the new mission via `MissionID`; failure to insert is logged and never fails the mission request
 - `notifications_helpers.go` — `sanitizeNotificationLine` strips ANSI sequences and control characters from single-line user-sourced values before persistence (defense-in-depth for cron names and schedule expressions sourced from user-edited config)
@@ -561,11 +563,19 @@ Decides whether a cron has stopped happening. Pure judgment with no I/O: the cal
 
 ### `internal/tmux/`
 
-Tmux keybindings generation, version detection, and the tmux-server-ownership guard, shared by the CLI (`tmux inject`) and server.
+Tmux keybindings generation, version detection, the tmux-server-ownership guard, and the tmux implementation of `terminal.Backend`, shared by the CLI (`tmux inject`) and server.
 
 - `keybindings.go` — `GenerateKeybindingsContent`, `WriteKeybindingsFile`, `SourceKeybindings`, `BuildKeybindingsFromCommands`, `RefreshKeybindings`. Commands are self-contained strings that include their own tmux primitives (e.g. `tmux display-popup ...`, `tmux split-window ...`) when needed. Both keybinding generation and the palette dispatch commands via `tmux run-shell`. Mission-scoped commands (those containing `$AGENC_CALLING_MISSION_UUID`) get a UUID-resolution preamble in keybindings; the palette instead prepends `export` statements. The palette popup needs tmux 3.2. Commands containing `display-popup` need tmux 3.3, because both the keybindings and the palette inject `display-popup -e`, which tmux added in 3.3; `IsPopupEnvFlagUsable` is the one gate. On an older tmux their keybindings, and their palette entries when selected, show a "needs tmux 3.3" status-line message instead. An unknown tmux version (a failed `tmux -V`) counts as new enough, so it never produces a false "upgrade tmux". The hardcoded key table entry (`prefix + a`) and palette popup remain fixed; all other keybindings are driven by the resolved palette commands.
 - `version.go` — `ParseVersion` (parses `tmux -V` output), `DetectVersion` (runs `tmux -V` and parses the result). Used by keybindings generation, the server, and the CLI to detect the installed tmux version.
 - `server_ownership.go` — `IsServerRunning`, `NewSessionCommand`, `NoServerErrorMessage`. The only place a server-creating tmux command is built; see "AgenC never creates the tmux server" above.
+- `backend.go` — `Backend` (from `NewBackend`), the tmux implementation of `terminal.Backend`: pool and session creation, pool windows, link/unlink, window focus, titles, key sending and in-place respawn. It converts between stored pane IDs and tmux's `%`-prefixed ones, and creates sessions only through `NewSessionCommand`. Its tmux calls go through an unexported `run` seam that tests replace.
+
+### `internal/terminal/`
+
+The seam between the server and whatever terminal hosts the mission panes. `Backend` names the mission pane and window operations the server performs, so a backend other than tmux can be added without touching that server code. The server holds one in its `terminal` field and routes those operations through it. `internal/server/keybindings_writer.go` (`tmux.DetectVersion`, `tmux.SourceKeybindings`) still calls the tmux package directly; it moves behind the backend with keybindings in M4.
+
+- `terminal.go` — `Backend` (the interface) and `PaneInfo` (a pool pane and the PID of its root process). Pane IDs are opaque strings in stored form: tmux stores `42`, not `%42`.
+- `fake.go` — `Fake`, an in-memory `Backend` for tests. It lives in a non-test file so other packages' tests can import it, which makes `make check`'s deadcode analysis list it as unreachable; that is informational. It records every call, returns errors injected by method name, and models sessions, windows and panes so show/hide and pool queries behave like the real thing.
 
 ### `internal/wrapper/`
 
@@ -685,7 +695,7 @@ When adding new palette commands or keybindings that invoke CLI commands needing
 
 | `source` | UI affordance | Driver |
 |----------|---------------|--------|
-| `"mission"` | Mirror parent's tmux link-set: server looks up the parent mission's pane via `source_id`, calls `getLinkedPaneSessions(poolName)`, and links the child's pool window into every session the parent currently appears in. | A Claude agent running inside another mission |
+| `"mission"` | Mirror parent's tmux link-set: server looks up the parent mission's pane via `source_id`, reads its linked sessions from the backend (`linkedPaneSessions`), and links the child's pool window into every session the parent currently appears in. | A Claude agent running inside another mission |
 | `"cron"` | Pool-only | launchd-fired cron job |
 | `""` (empty) | Single session from `tmux_session` field (the legacy user-terminal path) | User typing `agenc mission new` in their own tmux shell |
 

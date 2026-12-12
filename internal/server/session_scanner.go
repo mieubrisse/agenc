@@ -61,9 +61,12 @@ func (s *Server) runFileWatcherCycle() {
 // watchRunningMissionFiles stats JSONL files for missions currently running
 // in the tmux pool and updates known_file_size.
 func (s *Server) watchRunningMissionFiles() {
-	paneIDs := listPoolPaneIDs(s.getPoolSessionName())
+	// A failed query means the pool doesn't exist or tmux is not running:
+	// there are no running missions to watch this cycle.
+	poolPanes, _ := s.terminal.ListMissionPanes()
 
-	for _, paneID := range paneIDs {
+	for _, pane := range poolPanes {
+		paneID := pane.PaneID
 		mission, err := s.db.GetMissionByTmuxPane(paneID)
 		if err != nil {
 			s.logger.Printf("File watcher: failed to resolve pane '%s': %v", paneID, err)

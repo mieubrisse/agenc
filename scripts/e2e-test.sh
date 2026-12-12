@@ -2507,7 +2507,7 @@ fi
 # the mission is reloaded. Reload is the respawn path for everything -- the
 # wrapper has no in-process restart, so a config reload, a stash-restore and a
 # server restart all rebuild the resume command from scratch and re-read the
-# mission record (see reloadMissionInTmux). Verifying reload therefore verifies
+# mission record (see reloadMissionInPlace). Verifying reload therefore verifies
 # the class.
 #
 # Matched on the mission UUID, which appears in the --settings path AgenC
@@ -3921,7 +3921,7 @@ else
 fi
 
 # And the mission really got a window in that server, rather than the create
-# merely returning without one. Pool creation happens inside createPoolWindow,
+# merely returning without one. Pool creation happens inside the backend's CreatePoolWindow,
 # so this is the assertion that the normal path is intact.
 total=$((total + 1))
 printf "  %-50s " "the pool session lands in that server..."

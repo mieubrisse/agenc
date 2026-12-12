@@ -440,7 +440,7 @@ func (w *Wrapper) isMissionDirGone() bool {
 
 // handleClaudeExit processes Claude's exit. The wrapper exits when claude
 // exits — there is no in-process restart path; reload is handled externally
-// via tmux respawn-pane (see internal/server reloadMissionInTmux).
+// via tmux respawn-pane (see internal/server reloadMissionInPlace).
 func (w *Wrapper) handleClaudeExit(exitErr error) (done bool, err error) {
 	// Natural exit — wrapper exits
 	exitCode := 0

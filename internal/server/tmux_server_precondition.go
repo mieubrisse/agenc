@@ -6,7 +6,6 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/odyssey/agenc/internal/database"
-	"github.com/odyssey/agenc/internal/tmux"
 )
 
 // tmuxNoServerNotificationKind marks a notification about a mission that could
@@ -31,7 +30,7 @@ const tmuxNoServerNotificationKind = "tmux.no-server"
 // holding a mission slot, which is the same invisible failure mode this whole
 // guard exists to eliminate. A refusal is a signal; a stall is not.
 func (s *Server) requireTmuxServerForMissionCreate(req CreateMissionRequest) error {
-	tmuxErr := tmux.RequireRunningServer()
+	tmuxErr := s.terminal.RequireRunning()
 	if tmuxErr == nil {
 		return nil
 	}

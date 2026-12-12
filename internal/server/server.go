@@ -16,6 +16,8 @@ import (
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
 	"github.com/odyssey/agenc/internal/launchd"
+	"github.com/odyssey/agenc/internal/terminal"
+	"github.com/odyssey/agenc/internal/tmux"
 	"github.com/odyssey/agenc/internal/version"
 )
 
@@ -28,6 +30,12 @@ type Server struct {
 	httpServer    *http.Server
 	listener      net.Listener
 	db            *database.DB
+
+	// terminal performs the mission pane and window operations the server
+	// needs (pool windows, linking, titles, keys, respawn). Production uses the
+	// tmux backend; tests inject a terminal.Fake. keybindings_writer.go still
+	// calls the tmux package directly (M4).
+	terminal terminal.Backend
 
 	// Background loop state
 	repoUpdateCycleCount int
@@ -113,6 +121,7 @@ func NewServer(agencDirpath string, socketPath string, logger *log.Logger) *Serv
 		agencDirpath:             agencDirpath,
 		socketPath:               socketPath,
 		logger:                   logger,
+		terminal:                 tmux.NewBackend(config.GetPoolSessionName(agencDirpath), logger),
 		cronSyncer:               NewCronSyncer(agencDirpath),
 		repoUpdateCh:             make(chan repoUpdateRequest, repoUpdateChannelSize),
 		writeableCopyReconcileCh: make(chan writeableCopyReconcileRequest, writeableCopyReconcileChannelSize),
@@ -219,7 +228,7 @@ func (s *Server) Run(ctx context.Context) error {
 	s.logger.Printf("Server listening on %s", s.socketPath)
 
 	// Ensure the tmux pool session exists for mission windows
-	if err := s.ensurePoolSession(); err != nil {
+	if err := s.terminal.EnsurePool(); err != nil {
 		s.logger.Printf("Warning: failed to create tmux pool session: %v", err)
 	}
 

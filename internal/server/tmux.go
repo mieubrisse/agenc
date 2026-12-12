@@ -1,7 +1,6 @@
 package server
 
 import (
-	"os/exec"
 	"strings"
 	"unicode/utf8"
 
@@ -127,15 +126,7 @@ func (s *Server) applyTmuxTitle(mission *database.Mission, title string) {
 		return
 	}
 
-	// Database stores pane IDs without the "%" prefix (e.g. "3043"), but tmux
-	// commands require it (e.g. "%3043") to identify panes.
-	paneID := "%" + *mission.TmuxPane
-
-	// Guard: only rename if this pane is the sole pane in its window
-	if !isSolePaneInTmuxWindow(paneID) {
-		s.logger.Printf("Tmux reconcile [%s]: skipping — pane %s is not the sole pane in its window", mission.ShortID, paneID)
-		return
-	}
+	paneID := *mission.TmuxPane
 
 	// Prepend emoji if configured
 	emoji := resolveEmojiForMission(s.agencDirpath, mission, s.getConfig())
@@ -143,19 +134,16 @@ func (s *Server) applyTmuxTitle(mission *database.Mission, title string) {
 
 	truncatedTitle := truncateTitle(fullTitle, maxTmuxWindowTitleLen)
 
-	if err := exec.Command("tmux", "rename-window", "-t", paneID, truncatedTitle).Run(); err != nil {
-		s.logger.Printf("Tmux reconcile [%s]: tmux rename-window failed for pane %s: %v", mission.ShortID, paneID, err)
-	}
-}
-
-// isSolePaneInTmuxWindow returns true if the given pane is the only pane in its
-// tmux window. Returns false if the window has multiple panes or if detection fails.
-func isSolePaneInTmuxWindow(paneID string) bool {
-	out, err := exec.Command("tmux", "display-message", "-p", "-t", paneID, "#{window_panes}").Output()
+	// The backend applies the sole-pane guard: it only renames when this pane
+	// is the sole pane in its window, so a side shell is never clobbered.
+	applied, err := s.terminal.SetTitle(paneID, truncatedTitle)
 	if err != nil {
-		return false
+		s.logger.Printf("Tmux reconcile [%s]: %v", mission.ShortID, err)
+		return
 	}
-	return strings.TrimSpace(string(out)) == "1"
+	if !applied {
+		s.logger.Printf("Tmux reconcile [%s]: skipping — pane %%%s is not the sole pane in its window", mission.ShortID, paneID)
+	}
 }
 
 // truncateTitle truncates a string to maxLen runes, appending an ellipsis if

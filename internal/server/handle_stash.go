@@ -16,7 +16,6 @@ import (
 
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
-	"github.com/odyssey/agenc/internal/tmux"
 )
 
 // ============================================================================
@@ -239,7 +238,7 @@ func (s *Server) findNonIdleMissions(responses []MissionResponse) []NonIdleMissi
 // buildAndWriteStash builds the stash data from enriched mission responses,
 // writes the stash file to disk, and returns the stash ID and mission entries.
 func (s *Server) buildAndWriteStash(responses []MissionResponse) (string, []StashMission, error) {
-	paneSessions := getLinkedPaneSessions(s.getPoolSessionName())
+	paneSessions := s.linkedPaneSessions()
 
 	now := time.Now().UTC()
 	stashID := now.Format("2006-01-02T15-04-05")
@@ -283,7 +282,7 @@ func (s *Server) unlinkStashedWindows(stashMissions []StashMission, responses []
 			continue
 		}
 		for _, sessionName := range sm.LinkedSessions {
-			if err := unlinkPoolWindowByPane(paneID, sessionName); err != nil {
+			if err := s.terminal.HideWindow(paneID, sessionName); err != nil {
 				s.logger.Printf("Warning: failed to unlink mission %s from session %s: %v",
 					database.ShortID(sm.MissionID), sessionName, err)
 			}
@@ -312,7 +311,7 @@ func (s *Server) stopStashedMissionsAsync(stashID string, responses []MissionRes
 				if err := s.stopWrapper(missionID); err != nil {
 					s.logger.Printf("Warning: failed to stop wrapper for mission %s: %v", shortID, err)
 				}
-				s.destroyPoolWindow(paneID)
+				_ = s.terminal.DestroyWindow(paneID)
 			}(resp.ID, resp.ShortID, paneID)
 		}
 		stopWg.Wait()
@@ -339,7 +338,7 @@ func (s *Server) handlePopStash(w http.ResponseWriter, r *http.Request) error {
 	// tmux server back to the terminal is: stash push, kill the server, start
 	// tmux, stash pop. Refusing the pop is exactly the step that has to not
 	// eat the stash when it is run a moment too early.
-	if err := tmux.RequireRunningServer(); err != nil {
+	if err := s.terminal.RequireRunning(); err != nil {
 		return newHTTPErrorf(http.StatusServiceUnavailable, "cannot restore missions: %s", err.Error())
 	}
 
@@ -399,18 +398,8 @@ func (s *Server) ensureTmuxSessionsForRestore(missions []StashMission) {
 		}
 	}
 	for sessionName := range neededSessions {
-		if tmuxSessionExists(sessionName) {
-			continue
-		}
-		createCmd, err := tmux.NewSessionCommand("-d", "-s", sessionName)
-		if err != nil {
+		if err := s.terminal.EnsureSession(sessionName); err != nil {
 			s.logger.Printf("Warning: cannot create tmux session %s for stash restore: %v", sessionName, err)
-			continue
-		}
-		if output, err := createCmd.CombinedOutput(); err != nil {
-			s.logger.Printf("Warning: failed to create tmux session %s: %v (output: %s)", sessionName, err, string(output))
-		} else {
-			s.logger.Printf("Created tmux session %s for stash restore", sessionName)
 		}
 	}
 }
@@ -484,7 +473,7 @@ func (s *Server) restoreSingleMission(sm StashMission) bool {
 
 	for _, sessionName := range sm.LinkedSessions {
 		if paneID != "" {
-			if err := linkPoolWindowByPane(paneID, sessionName); err != nil {
+			if err := s.terminal.ShowWindow(paneID, sessionName, false); err != nil {
 				s.logger.Printf("Warning: failed to link mission %s to session %s: %v", shortID, sessionName, err)
 			}
 		}

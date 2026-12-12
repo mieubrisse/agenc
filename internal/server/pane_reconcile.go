@@ -1,10 +1,6 @@
 package server
 
 import (
-	"fmt"
-	"os/exec"
-	"strings"
-
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
 )
@@ -25,7 +21,7 @@ func (s *Server) reconcilePaneIDs() {
 	}
 
 	// Step 2: Query agenc-pool for (paneID, panePID) pairs
-	poolPanes, err := listPoolPanesWithPIDs(s.getPoolSessionName())
+	poolPanes, err := s.terminal.ListMissionPanes()
 	if err != nil {
 		s.logger.Printf("Pane reconciliation: pool session not available (%v), skipping", err)
 		return
@@ -39,7 +35,7 @@ func (s *Server) reconcilePaneIDs() {
 	// Step 3: Build PID -> paneID lookup from tmux
 	pidToPaneID := make(map[int]string, len(poolPanes))
 	for _, pp := range poolPanes {
-		pidToPaneID[pp.pid] = pp.paneID
+		pidToPaneID[pp.PID] = pp.PaneID
 	}
 
 	// Step 4: For each active mission, check if its wrapper PID matches a pool pane
@@ -70,39 +66,4 @@ func (s *Server) reconcilePaneIDs() {
 	}
 
 	s.logger.Printf("Pane reconciliation: matched %d missions to pool panes", reconciled)
-}
-
-// poolPaneInfo holds a pane ID and the PID of the process running in that pane.
-type poolPaneInfo struct {
-	paneID string
-	pid    int
-}
-
-// listPoolPanesWithPIDs queries tmux for all panes in the agenc-pool session
-// and returns their pane IDs (without "%" prefix) and process PIDs.
-func listPoolPanesWithPIDs(poolSessionName string) ([]poolPaneInfo, error) {
-	cmd := exec.Command("tmux", "list-panes", "-s", "-t", "="+poolSessionName, "-F", "#{pane_id} #{pane_pid}")
-	output, err := cmd.Output()
-	if err != nil {
-		return nil, fmt.Errorf("tmux list-panes failed: %w", err)
-	}
-
-	var result []poolPaneInfo
-	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		parts := strings.SplitN(line, " ", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		paneID := strings.TrimPrefix(parts[0], "%")
-		pid := 0
-		_, _ = fmt.Sscanf(parts[1], "%d", &pid) // parse failure leaves pid=0, filtered by subsequent check
-		if pid > 0 {
-			result = append(result, poolPaneInfo{paneID: paneID, pid: pid})
-		}
-	}
-	return result, nil
 }

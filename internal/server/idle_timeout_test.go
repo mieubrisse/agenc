@@ -15,6 +15,7 @@ import (
 	"github.com/odyssey/agenc/internal/claudeconfig"
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
+	"github.com/odyssey/agenc/internal/terminal"
 )
 
 // TestShouldReapMission pins the whole reaping policy. The rows that matter
@@ -206,6 +207,7 @@ func newIdleTimeoutTestServer(t *testing.T) *Server {
 		agencDirpath: tmpDir,
 		logger:       log.New(os.Stderr, "", 0),
 		db:           db,
+		terminal:     terminal.NewFake(),
 	}
 	srv.cachedConfig.Store(&config.AgencConfig{})
 	return srv
