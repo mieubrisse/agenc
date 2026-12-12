@@ -27,6 +27,22 @@ SHELL := /bin/bash
 TEST_ENV_DIR := _test-env
 BUILD_DIR    := _build
 
+# Build with exactly the Go version go.mod names, the same one CI's setup-go
+# reads. A newer local Go (Homebrew's, say) otherwise changes lint results and
+# breaks the pinned golangci-lint, which cannot read a newer standard library.
+# The go command fetches and runs the named toolchain on first use.
+export GOTOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
+
+# Lint tool versions have exactly one home: here. `make check` installs these
+# exact versions into $(TOOLS_DIR) and runs them from there, so a newer
+# golangci-lint on PATH (Homebrew's, say) cannot fail the pre-commit hook on
+# code nobody touched. CI runs the same `make check`, so it uses them too.
+GOLANGCI_LINT_VERSION := v2.11.4
+DEADCODE_VERSION      := v0.43.0
+TOOLS_DIR             := $(CURDIR)/$(BUILD_DIR)/tools/$(GOTOOLCHAIN)
+GOLANGCI_LINT         := $(TOOLS_DIR)/golangci-lint-$(GOLANGCI_LINT_VERSION)/golangci-lint
+DEADCODE              := $(TOOLS_DIR)/deadcode-$(DEADCODE_VERSION)/deadcode
+
 # golangci-lint's cache is shared per user by default, and its entries carry the
 # absolute paths of the checkout that wrote them. Another worktree at the same
 # commit gets those entries back, cannot open the (possibly deleted) files to
@@ -51,7 +67,7 @@ COVERAGE_EXCLUDE_PATTERNS := \
 	/cmd/genprime$$ \
 	/internal/version$$
 
-.PHONY: bin build check clean compile docs e2e e2e-palette genprime setup test test-env test-env-clean
+.PHONY: bin build check clean tools compile docs e2e e2e-palette genprime setup test test-env test-env-clean
 
 setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
@@ -62,7 +78,17 @@ setup:
 		fi; \
 	fi
 
-check: setup genprime
+tools: $(GOLANGCI_LINT) $(DEADCODE)
+
+$(GOLANGCI_LINT):
+	@echo "Installing golangci-lint $(GOLANGCI_LINT_VERSION) into $(dir $@)..."
+	@GOBIN="$(dir $@)" go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@$(GOLANGCI_LINT_VERSION)
+
+$(DEADCODE):
+	@echo "Installing deadcode $(DEADCODE_VERSION) into $(dir $@)..."
+	@GOBIN="$(dir $@)" go install golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION)
+
+check: setup genprime tools
 	@echo "Checking module tidiness..."
 	@go mod tidy
 	@dirty=$$(git diff -- go.mod go.sum); \
@@ -92,10 +118,10 @@ check: setup genprime
 	@echo "✓ Vet OK"
 	@echo "Running golangci-lint..."
 	@mkdir -p "$(GOLANGCI_LINT_CACHE_DIR)"
-	@GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE_DIR)" golangci-lint run ./...
+	@GOLANGCI_LINT_CACHE="$(GOLANGCI_LINT_CACHE_DIR)" "$(GOLANGCI_LINT)" run ./...
 	@echo "✓ Lint OK"
 	@echo "Running deadcode analysis..."
-	@output=$$(deadcode ./... 2>&1); \
+	@output=$$("$(DEADCODE)" ./... 2>&1); \
 	rc=$$?; \
 	if [ "$$rc" -ne 0 ]; then \
 		echo "❌ deadcode failed:"; \

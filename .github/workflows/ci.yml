@@ -30,13 +30,8 @@ jobs:
         with:
           go-version-file: go.mod
 
-      # `make check` invokes these by bare name, so they must be on PATH.
-      # Versions are pinned to match the ones documented in README.md.
-      - name: Install golangci-lint
-        run: go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
-
-      - name: Install deadcode
-        run: go install golang.org/x/tools/cmd/deadcode@v0.43.0
+      # golangci-lint and deadcode are not installed here: `make check` installs
+      # the versions pinned in the Makefile into _build/tools and runs those.
 
       # The per-package coverage gate in `make check` shells out to bc.
       - name: Verify bc is available

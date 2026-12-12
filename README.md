@@ -544,19 +544,12 @@ Local Development
 ### Prerequisites
 
 - **Go** (version specified in `go.mod`)
-- **golangci-lint** and **deadcode** (see below)
+- **golangci-lint** and **deadcode**: nothing to install. `make check` installs the
+  exact versions pinned in the `Makefile` (`GOLANGCI_LINT_VERSION`, `DEADCODE_VERSION`)
+  into `_build/tools/` on first run and always runs those, never whatever is on
+  your `PATH`. CI runs the same `make check`, so local and CI results match.
 
-### Install development tools
-
-```bash
-go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.11.4
-go install golang.org/x/tools/cmd/deadcode@v0.43.0
-```
-
-These are the same versions pinned in CI. `deadcode` is an official Go team tool
-from the `golang.org/x/` extended repositories.
-
-`govulncheck` is not in that list because nothing in the build currently invokes
+`govulncheck` is not pinned there because nothing in the build currently invokes
 it — it was dropped from `make check` in April 2026 and the docs did not follow.
 Wiring the vulnerability scan back up is tracked in `agenc-2x6f`.
 

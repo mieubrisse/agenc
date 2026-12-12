@@ -45,6 +45,15 @@ func TestBuildClaudeCmdStateY(t *testing.T) {
 		t.Fatalf("failed to unset CLAUDE_CONFIG_DIR: %v", err)
 	}
 
+	// Same isolation for CLAUDE_CODE_OAUTH_TOKEN. Inside a running AgenC
+	// mission the ambient environment carries a real token, and os.Environ()
+	// would pass it through, failing assertion (3) with a value AgenC never
+	// injected.
+	t.Setenv("CLAUDE_CODE_OAUTH_TOKEN", "placeholder")
+	if err := os.Unsetenv("CLAUDE_CODE_OAUTH_TOKEN"); err != nil {
+		t.Fatalf("failed to unset CLAUDE_CODE_OAUTH_TOKEN: %v", err)
+	}
+
 	agencDirpath := t.TempDir()
 	agentDirpath := t.TempDir()
 	missionID := "test-mission-uuid"
@@ -82,7 +91,8 @@ func TestBuildClaudeCmdStateY(t *testing.T) {
 	// (3) No token file present → no CLAUDE_CODE_OAUTH_TOKEN injection.
 	for _, env := range cmd.Env {
 		if strings.HasPrefix(env, "CLAUDE_CODE_OAUTH_TOKEN=") {
-			t.Errorf("cmd.Env must not inject CLAUDE_CODE_OAUTH_TOKEN when no token file exists, but found %q", env)
+			// Never print the value: it is a live credential when one leaks in.
+			t.Error("cmd.Env must not inject CLAUDE_CODE_OAUTH_TOKEN when no token file exists, but found one (value redacted)")
 		}
 	}
 
@@ -95,7 +105,7 @@ func TestBuildClaudeCmdStateY(t *testing.T) {
 		}
 	}
 	if !foundMissionEnv {
-		t.Errorf("cmd.Env missing %q; got %v", wantMissionEnv, cmd.Env)
+		t.Errorf("cmd.Env missing %q (env not printed: it inherits the ambient environment, which can hold live credentials)", wantMissionEnv)
 	}
 }
 
@@ -129,7 +139,7 @@ func TestBuildClaudeCmdInjectsTokenWhenPresent(t *testing.T) {
 		}
 	}
 	if !found {
-		t.Errorf("cmd.Env must inject CLAUDE_CODE_OAUTH_TOKEN=%q when token file present; got %v", token, cmd.Env)
+		t.Errorf("cmd.Env must inject CLAUDE_CODE_OAUTH_TOKEN=%q when token file present (env not printed: it inherits the ambient environment, which can hold live credentials)", token)
 	}
 }
 
