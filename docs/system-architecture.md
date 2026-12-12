@@ -91,7 +91,7 @@ Current endpoints:
 - `GET /missions/{id}` — get a single mission by ID (supports short ID resolution)
 - `POST /missions` — create a new mission (DB record, directory, wrapper spawn in pool)
 - `PATCH /missions/{id}` — update mission fields (config_commit, session_name, prompt, tmux_pane)
-- `POST /missions/{id}/attach` — ensure wrapper running (lazy start), resolve caller's tmux session from `calling_pane_id`, link pool window into it
+- `POST /missions/{id}/attach` — ensure wrapper running (lazy start), link the pool window into the tmux session named by the request body's `tmux_session`
 - `POST /missions/{id}/detach` — unlink the mission's pool window from the caller's `tmux_session`, falling back to every session the window is linked into when the caller's session does not hold it (wrapper keeps running)
 - `POST /missions/{id}/stop` — stop a mission's wrapper process and clean up pool window
 - `DELETE /missions/{id}` — stop wrapper, clean up pool window and directory, delete from DB
@@ -470,7 +470,7 @@ Core Packages
 Path management and YAML configuration. All path construction flows from `GetAgencDirpath()`, which reads `$AGENC_DIRPATH` and falls back to `~/.agenc`.
 
 - `config.go` — path helper functions (`GetMissionDirpath`, `GetRepoDirpath`, `GetDatabaseFilepath`, `GetCacheDirpath`, `GetOAuthTokenFilepath`, etc.), directory structure initialization (`EnsureDirStructure`), constant definitions for filenames and directory names, adjutant mission detection (`IsMissionAdjutant` checks for `.adjutant` marker file), OAuth token file read/write (`ReadOAuthToken`, `WriteOAuthToken`)
-- `agenc_config.go` — `AgencConfig` struct (YAML round-trip with comment preservation, `claudeArgs` for the Claude flags every mission starts with, a default model included), `RepoConfig` struct (per-repo settings: `alwaysSynced`, `emoji`, `trustedMcpServers`, `claudeArgs`), the refusal of the retired `defaultModel` key, `TrustedMcpServers` struct (custom YAML marshal/unmarshal supporting `all` string or a list of named servers), `CronConfig` struct (with per-cron `notificationsEnabled` opt-out for the cron.triggered notification, default-on), `PaletteCommandConfig` struct (user-defined and builtin palette entries with optional tmux keybindings), `PaletteTmuxKeybinding` (configurable key for the command palette, defaults to `k`), `BuiltinPaletteCommands` defaults map, `GetResolvedPaletteCommands` merge logic, validation functions for repo format, cron names, palette command names, and schedules. Cron schedule validation via `launchd.ParseCronExpression` (rejects expressions launchd cannot represent).
+- `agenc_config.go` — `AgencConfig` struct (YAML round-trip with comment preservation, `claudeArgs` for the Claude flags every mission starts with, a default model included), `RepoConfig` struct (per-repo settings: `alwaysSynced`, `emoji`, `trustedMcpServers`, `claudeArgs`), the refusal of the retired `defaultModel` key, `TrustedMcpServers` struct (custom YAML marshal/unmarshal supporting `all` string or a list of named servers), `CronConfig` struct (with per-cron `notificationsEnabled` opt-out for the cron.triggered notification, default-on), `PaletteCommandConfig` struct (user-defined and builtin palette entries with optional tmux keybindings), `PaletteTmuxKeybinding` (configurable key for the command palette, defaults to `-n C-y`), `BuiltinPaletteCommands` defaults map, `GetResolvedPaletteCommands` merge logic, validation functions for repo format, cron names, palette command names, and schedules. Cron schedule validation via `launchd.ParseCronExpression` (rejects expressions launchd cannot represent).
 - `protected_env_vars.go` — `ProtectedEnvVars`, the canonical list of environment variables AgenC sets into a mission's Claude process, and `IsProtectedEnvVar`. Read by the spawn path (which drops these names from a mission's own variables and re-applies AgenC's on top) and by `--env` validation (which refuses them). `TestProtectedEnvVarsCoversEveryAgencEnvVar` scans the repository's non-test Go string literals and `.sh` files for `AGENC_`-prefixed names, including names embedded in larger strings, so the list cannot fall behind the code; the shapes it does not see are listed in `ProtectedEnvVars`' doc comment. Add a variable here when AgenC starts setting or reading it.
 - `first_run.go` — `IsFirstRun()` detection
 
@@ -640,11 +640,11 @@ The wrapper processes these updates in its main event loop (`handleClaudeUpdate`
 
 ### Tmux pane coloring
 
-The wrapper provides visual feedback by setting the tmux pane background color when Claude needs user attention (`internal/wrapper/tmux.go`). When Claude stops responding, encounters a permission prompt, or shows an elicitation dialog, the pane background turns dark teal (`colour022`). When the user submits a new prompt, the pane resets to the default background. The pane style is also reset on wrapper exit. All pane color operations are no-ops outside tmux (`TMUX_PANE` empty).
+The wrapper provides visual feedback by setting the mission window's tab style (`window-status-style`) in `internal/wrapper/tmux.go`. While Claude works (prompt submitted, tool use, quota resumed) the tab takes the busy colours; on a permission prompt or elicitation dialog it takes the attention colours; when a turn ends, and on wrapper exit, the style is reset. Defaults are `colour018` (busy background) and `colour136` (attention background), configurable under `tmuxWindowTitle` in `config.yml`. All tab-style operations are no-ops outside tmux (`TMUX` unset).
 
 ### Mission pane tracking
 
-Each wrapper records its tmux pane ID (`TMUX_PANE`) via the server's `PATCH /missions/{id}` endpoint on startup and clears it on exit (`internal/wrapper/tmux.go`). This enables tmux keybindings and the command palette to resolve which mission is focused in the current pane.
+Each wrapper reports its tmux pane ID (`TMUX_PANE`, `%` stripped) to the server in the `pane_id` field of its heartbeat (`internal/server/client.go`). The server clears stale pane IDs in the idle reaper and at startup reconciliation (`internal/server/pane_reconcile.go`); the wrapper does not clear its own on exit. This enables tmux keybindings and the command palette to resolve which mission is focused in the current pane.
 
 The resolution flow:
 
@@ -672,7 +672,7 @@ There are three execution contexts that reach these server endpoints. Each must 
 | **Keybinding → run-shell** | Palette "Quick Claude", "Detach Mission" (Ctrl-i), or palette-dispatched non-popup commands | Set by keybinding via `#{pane_id}` expansion | Set by keybinding via `#{session_name}` expansion |
 | **Keybinding → display-popup** | "Attach Mission", "New Mission" picker, or any palette command that opens a popup | Set via `display-popup -e` flag | Set via `display-popup -e` flag |
 
-`getCallingPaneID()` and `getCallingSessionName()` (`cmd/mission_helpers.go`) implement the priority: env var first, then a tmux query fallback. Both `#{pane_id}` and `#{session_name}` are expanded by tmux at key-press time, so they reflect the user's actual client context — independent of any popup or run-shell wrapper.
+`getCallingSessionName()` (`cmd/mission_helpers.go`) implements the session priority: `$AGENC_CALLING_SESSION_NAME` first, then a `tmux display-message` fallback. The calling pane ID is carried as `$AGENC_CALLING_PANE_ID` by the keybindings and the palette (`internal/tmux/keybindings.go`, `cmd/tmux_palette.go`). Both `#{pane_id}` and `#{session_name}` are expanded by tmux at key-press time, so they reflect the user's actual client context — independent of any popup or run-shell wrapper.
 
 **Key constraints:**
 

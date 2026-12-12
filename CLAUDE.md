@@ -267,7 +267,7 @@ Key File Locations
 Issue Tracking
 --------------
 
-Work on this repo is tracked in Linear, each issue carrying this repo's label from the `repo` group. Invoke `/linear-system` before reading or writing there; it covers the labels, including a repo that has none yet. Beads is archival: existing beads can still be read and closed per `/beads-system`, but new work is filed in Linear.
+This fork (`swade1987/agenc`) tracks its work as GitHub issues and milestones on the fork itself: `gh issue list --repo swade1987/agenc`. Changes land through pull requests against the fork's `main`, never by pushing to `main` directly. The Rex work is tracked by epic #1 and milestones M0 to M5. Upstream (`mieubrisse/agenc`) tracks its own work elsewhere; do not file fork work there.
 
 Banned Skills
 -------------
