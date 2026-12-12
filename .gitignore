@@ -3,7 +3,7 @@
 /dist/
 
 # Test environment
-/_test-env/
+/_test-env
 
 # Go
 *.exe

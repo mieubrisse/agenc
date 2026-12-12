@@ -412,6 +412,12 @@ if [ ! -d "${repo_dirpath}/_test-env" ]; then
     exit 1
 fi
 
+# _test-env is a symlink to a short physical directory (see TEST_ENV_PHYS_DIR
+# in the Makefile). The agenc-test wrapper resolves it with `pwd -P`, so every
+# path the server stores or prints is the physical one. Resolve it the same way
+# here, so paths this script builds compare equal to the server's.
+test_env_dirpath="$(cd "${repo_dirpath}/_test-env" && pwd -P)"
+
 # A pipe into `grep -q`, or into an awk program that can `exit`, reads as
 # correct and dies of SIGPIPE whenever the reader stops before the writer; see
 # text_matches and create_mission_and_echo_short_id above. Refuse to run rather
@@ -442,7 +448,7 @@ if [ -n "${early_exit_pipe_lines}" ]; then
 fi
 
 echo "Running E2E tests against ${agenc_test}"
-echo "Test environment: ${repo_dirpath}/_test-env"
+echo "Test environment: ${test_env_dirpath}"
 echo ""
 
 # ---------------------------------------------------------------------------
@@ -609,7 +615,7 @@ run_test "cron enable enables the cron" \
     0 \
     "${agenc_test}" cron enable test-cron
 
-config_filepath="${repo_dirpath}/_test-env/config/config.yml"
+config_filepath="${test_env_dirpath}/config/config.yml"
 
 run_test "config cron add accepts --notifications-enabled=false" \
     0 \
@@ -796,7 +802,7 @@ if [ -z "${copy_mission_short_id}" ]; then
 else
     copy_mission_dirpath=$("${agenc_test}" mission inspect "${copy_mission_short_id}" --dir)
     copy_agent_dirpath="${copy_mission_dirpath}/agent"
-    library_repo_dirpath="${repo_dirpath}/_test-env/repos/github.com/mieubrisse/stacktrace"
+    library_repo_dirpath="${test_env_dirpath}/repos/github.com/mieubrisse/stacktrace"
     # Same HEAD commit resolvable in both places proves the .git directory
     # arrived intact and complete, whichever copy backend ran.
     library_head=$(git -C "${library_repo_dirpath}" rev-parse HEAD 2>/dev/null || echo "library-head-unreadable")
@@ -955,7 +961,7 @@ echo "--- Auto-Summary Pipeline (requires server) ---"
 # fixtures into ~/.claude/projects/ (the production Claude state directory),
 # both of which are too invasive for an automated E2E pass.
 
-db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+db_filepath="${test_env_dirpath}/database.sqlite"
 
 run_test "auto-summary DB file exists" \
     0 \
@@ -1119,7 +1125,7 @@ sleep 1
 sleep 1
 
 # Set rejects path under agenc dir
-test_env_path="${repo_dirpath}/_test-env"
+test_env_path="${test_env_dirpath}"
 run_test "writeable-copy set rejects path inside agenc dir" \
     1 \
     "${agenc_test}" repo writeable-copy set github.com/e2e/test "${test_env_path}/inside"
@@ -1209,7 +1215,7 @@ echo "--- State Y native passthrough ---"
 # AGENC_DIRPATH / CLAUDE_CONFIG_DIR set — those live only inside the agenc-test
 # wrapper). The Makefile's TEST_ENV_DIR is _test-env; the agenc-test wrapper
 # exports CLAUDE_CONFIG_DIR=$AGENC_DIRPATH/claude-config.
-statey_test_env_dir="${repo_dirpath}/_test-env"
+statey_test_env_dir="${test_env_dirpath}"
 statey_config_dir="${statey_test_env_dir}/claude-config"
 statey_missions_dir="${statey_test_env_dir}/missions"
 statey_claude_json="${statey_config_dir}/.claude.json"
@@ -1582,7 +1588,7 @@ echo "--- Mission spawn-from-mission provenance (requires server) ---"
 # cannot be reliably E2E-tested — see CLAUDE.md "Tmux integration changes
 # require manual testing". The DB-level round-trip below is the testable surface.
 
-db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+db_filepath="${test_env_dirpath}/database.sqlite"
 
 # 1. CLI validation: --source without --source-id errors out
 run_test "mission new rejects --source without --source-id" \
@@ -1797,7 +1803,7 @@ else
 fi
 
 # Read the test-env server PID and count its open FDs.
-server_pid_file="${repo_dirpath}/_test-env/server/server.pid"
+server_pid_file="${test_env_dirpath}/server/server.pid"
 if [ -f "${server_pid_file}" ]; then
     server_pid=$(cat "${server_pid_file}")
     fd_count=$(lsof -p "${server_pid}" 2>/dev/null | wc -l | tr -d ' ')
@@ -1979,7 +1985,7 @@ fi
 # every three seconds: 7 in this window with the fix reverted.
 bulk_idle_window_seconds=20
 bulk_idle_max_ticks=2
-bulk_server_log_filepath="${repo_dirpath}/_test-env/server/server.log"
+bulk_server_log_filepath="${test_env_dirpath}/server/server.log"
 bulk_held_tick_count() {
     grep -c -- "Writeable-copy '${bulk_repo}': auto-commit held back" "${bulk_server_log_filepath}" || true
 }
@@ -2024,8 +2030,8 @@ echo "--- Mission detach across tmux sessions (requires server + tmux) ---"
 # linked, not only in the session the command was typed in. With several tmux
 # sessions open at once, a mission's window routinely lives outside the caller's
 # session, and detach used to fail with "pane N not found in session X".
-detach_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
-detach_namespace_filepath="${repo_dirpath}/_test-env/namespace"
+detach_db_filepath="${test_env_dirpath}/database.sqlite"
+detach_namespace_filepath="${test_env_dirpath}/namespace"
 detach_namespace=""
 if [ -f "${detach_namespace_filepath}" ]; then
     detach_namespace=$(cat "${detach_namespace_filepath}")
@@ -2148,7 +2154,7 @@ echo "--- Side Draft keeps its draft file (requires server + tmux) ---"
 # file on exit, so a paste that landed garbled destroyed the only copy of what
 # the user had typed. The file must outlive the command; the OS reaps it.
 
-draft_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+draft_db_filepath="${test_env_dirpath}/database.sqlite"
 draft_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 draft_mission_pane=""
 if [ -n "${draft_mission_short_id}" ]; then
@@ -2247,7 +2253,7 @@ echo "--- Per-mission Claude args (one ordered list, KEV-97) ---"
 # printed. Selecting "the newest row" instead would be unreliable: created_at
 # has second granularity, so missions created in the same second tie.
 
-claude_args_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+claude_args_db_filepath="${test_env_dirpath}/database.sqlite"
 
 model_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus -- --model haiku)
 
@@ -2782,8 +2788,8 @@ run_test_output_contains \
 # mission UUID (which is legitimately embedded in it) is normalised away.
 env_mission_uuid=$(sqlite3 "${claude_args_db_filepath}" "SELECT id FROM missions WHERE short_id='${env_short_id}';")
 no_env_mission_uuid=$(sqlite3 "${claude_args_db_filepath}" "SELECT id FROM missions WHERE short_id='${no_env_short_id}';")
-env_op_settings_filepath="${repo_dirpath}/_test-env/missions/${env_mission_uuid}/agenc-settings.json"
-no_env_op_settings_filepath="${repo_dirpath}/_test-env/missions/${no_env_mission_uuid}/agenc-settings.json"
+env_op_settings_filepath="${test_env_dirpath}/missions/${env_mission_uuid}/agenc-settings.json"
+no_env_op_settings_filepath="${test_env_dirpath}/missions/${no_env_mission_uuid}/agenc-settings.json"
 
 total=$((total + 1))
 printf "  %-50s " "AgenC's operational overlay is unchanged by --env..."
@@ -3328,7 +3334,7 @@ echo "--- StopFailure ends a turn, but only the main agent's (requires server + 
 stopfailure_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 stopfailure_mission_uuid=""
 if [ -n "${stopfailure_mission_short_id}" ]; then
-    stopfailure_mission_uuid=$(sqlite3 "${repo_dirpath}/_test-env/database.sqlite" \
+    stopfailure_mission_uuid=$(sqlite3 "${test_env_dirpath}/database.sqlite" \
         "SELECT id FROM missions WHERE id LIKE '${stopfailure_mission_short_id}%';" 2>/dev/null || echo "")
 fi
 
@@ -3373,7 +3379,7 @@ else
     # polling cannot prove on its own -- the mission is already BUSY -- which
     # is why it leans on the wrapper's own decision record in the log and
     # treats the status check as corroboration rather than as the test.
-    stopfailure_wrapper_log_filepath="${repo_dirpath}/_test-env/missions/${stopfailure_mission_uuid}/wrapper.log"
+    stopfailure_wrapper_log_filepath="${test_env_dirpath}/missions/${stopfailure_mission_uuid}/wrapper.log"
 
     # A subagent died. The main agent is still working, so the mission must
     # stay busy — marking it idle here is the bug KEV-70 fixed, re-introduced.
@@ -3515,7 +3521,7 @@ echo "--- Idle timeout spares a working mission (requires server + wrapper socke
 # backdated mission behind, and because a mission reaped here must not be one a
 # later section depends on.
 
-idle_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+idle_db_filepath="${test_env_dirpath}/database.sqlite"
 idle_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 idle_mission_uuid=""
 if [ -n "${idle_mission_short_id}" ]; then
@@ -3582,8 +3588,8 @@ fi
 # than needing a re-run to reproduce: the server logs every reap with its
 # verdict, and the wrapper logs every claude_update it received.
 print_idle_mission_logs() {
-    local server_log_filepath="${repo_dirpath}/_test-env/server/server.log"
-    local wrapper_log_filepath="${repo_dirpath}/_test-env/missions/${idle_mission_uuid}/wrapper.log"
+    local server_log_filepath="${test_env_dirpath}/server/server.log"
+    local wrapper_log_filepath="${test_env_dirpath}/missions/${idle_mission_uuid}/wrapper.log"
     echo "    Server log for ${idle_mission_short_id:-none}:"
     grep -F "${idle_mission_short_id:-none}" "${server_log_filepath}" 2>/dev/null | tail -5 | sed 's/^/      /' || true
     echo "    Wrapper claude_update log:"
@@ -3706,14 +3712,14 @@ remove_dirpath_under_live_writer() {
 # A wrapper checks its mission directory on every 10-second heartbeat, then
 # gives Claude up to 10 seconds to exit on SIGTERM. 40 seconds covers both with
 # margin.
-orphan_db_filepath="${repo_dirpath}/_test-env/database.sqlite"
+orphan_db_filepath="${test_env_dirpath}/database.sqlite"
 orphan_mission_short_id=$(create_mission_and_echo_short_id --blank --headless --no-focus)
 orphan_mission_uuid=""
 if [ -n "${orphan_mission_short_id}" ]; then
     orphan_mission_uuid=$(sqlite3 "${orphan_db_filepath}" \
         "SELECT id FROM missions WHERE id LIKE '${orphan_mission_short_id}%';" 2>/dev/null || echo "")
 fi
-orphan_mission_dirpath="${repo_dirpath}/_test-env/missions/${orphan_mission_uuid}"
+orphan_mission_dirpath="${test_env_dirpath}/missions/${orphan_mission_uuid}"
 
 orphan_wrapper_pid=""
 orphan_claude_pid=""

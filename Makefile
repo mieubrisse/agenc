@@ -27,6 +27,16 @@ SHELL := /bin/bash
 TEST_ENV_DIR := _test-env
 BUILD_DIR    := _build
 
+# _test-env is a symlink to a short physical directory, so the test server's
+# unix socket ($AGENC_DIRPATH/server/server.sock) stays under macOS's 104-byte
+# sun_path limit even from a deep checkout such as an AgenC mission clone
+# (~/.agenc/missions/<uuid>/agent gave 105 bytes, so every e2e server call
+# failed with "connect: invalid argument"). The agenc-test wrapper resolves the
+# link with `pwd -P`, so AGENC_DIRPATH and the namespace hash are the physical
+# path. The directory is keyed by checkout and still ends in /_test-env, so
+# suffix checks in scripts/e2e-test.sh still hold.
+TEST_ENV_PHYS_DIR := /private/tmp/agenc-$(shell printf '%s' '$(CURDIR)' | shasum -a 256 | cut -c1-8)/_test-env
+
 # Build with exactly the Go version go.mod names, the same one CI's setup-go
 # reads. A newer local Go (Homebrew's, say) otherwise changes lint results and
 # breaks the pinned golangci-lint, which cannot read a newer standard library.
@@ -203,7 +213,12 @@ e2e-palette: bin
 	@scripts/e2e-palette-test.sh
 
 test-env:
-	@echo "Creating test environment at $(TEST_ENV_DIR)/..."
+	@echo "Creating test environment at $(TEST_ENV_DIR)/ (-> $(TEST_ENV_PHYS_DIR))..."
+	@if [ -d "$(TEST_ENV_DIR)" ] && [ ! -L "$(TEST_ENV_DIR)" ]; then \
+		echo "  ✗ $(TEST_ENV_DIR)/ is a real directory from the older layout; run 'make test-env-clean' first"; exit 1; \
+	fi
+	@mkdir -p "$(TEST_ENV_PHYS_DIR)"
+	@ln -sfn "$(TEST_ENV_PHYS_DIR)" $(TEST_ENV_DIR)
 	@mkdir -p $(TEST_ENV_DIR)/config
 	@cd $(TEST_ENV_DIR)/config && git init --quiet 2>/dev/null || true
 	@mkdir -p $(TEST_ENV_DIR)/claude-config
@@ -217,7 +232,7 @@ test-env:
 		echo "  ⚠ No OAuth token found at ~/.agenc/cache/oauth-token — missions will prompt for auth"; \
 	fi
 	@# Write namespace hash so agents know their isolated namespace
-	@test_env_abs="$$(cd "$(CURDIR)/$(TEST_ENV_DIR)" && pwd)"; \
+	@test_env_abs="$$(cd "$(CURDIR)/$(TEST_ENV_DIR)" && pwd -P)"; \
 	ns_hash=$$(printf '%s' "$${test_env_abs}" | shasum -a 256 | cut -c1-8); \
 	echo "$${ns_hash}" > $(TEST_ENV_DIR)/namespace; \
 	echo "  Namespace: agenc-$${ns_hash}"
@@ -241,11 +256,15 @@ test-env-clean:
 	@if [ -f "$(TEST_ENV_DIR)/namespace" ]; then \
 		pool_hash=$$(cat "$(TEST_ENV_DIR)/namespace"); \
 	else \
-		test_env_abs="$$(cd "$(CURDIR)/$(TEST_ENV_DIR)" 2>/dev/null && pwd || echo "$(CURDIR)/$(TEST_ENV_DIR)")"; \
+		test_env_abs="$$(cd "$(CURDIR)/$(TEST_ENV_DIR)" 2>/dev/null && pwd -P || echo "$(TEST_ENV_PHYS_DIR)")"; \
 		pool_hash=$$(printf '%s' "$${test_env_abs}" | shasum -a 256 | cut -c1-8); \
 	fi; \
 	tmux kill-session -t "=agenc-$${pool_hash}" 2>/dev/null || true; \
 	tmux kill-session -t "=agenc-$${pool_hash}-pool" 2>/dev/null || true
+	@# Remove the physical directory (its path is fixed by this Makefile, never
+	@# read from the link), then the link, or an older real _test-env/ directory.
+	@rm -rf "$(TEST_ENV_PHYS_DIR)"
+	@rmdir "$(dir $(TEST_ENV_PHYS_DIR))" 2>/dev/null || true
 	@rm -rf $(TEST_ENV_DIR)
 	@echo "✓ Test environment removed"
 
