@@ -16,6 +16,15 @@ unset AGENC_MISSION_UUID
 repo_dirpath="$(cd "${script_dirpath}/.." && pwd -P)"
 agenc_test="${repo_dirpath}/_build/agenc-test"
 
+# The test server writes the same database this script reads and edits, and
+# the sqlite3 CLI's busy timeout is 0, so a statement that lands while the
+# server holds a write lock fails at once with "database is locked" and,
+# under set -e, ends the suite with no summary. Every sqlite3 call here waits
+# for the lock instead, as scripts/e2e-palette-test.sh's does.
+sqlite3() {
+    command sqlite3 -cmd ".timeout 10000" "$@"
+}
+
 passed=0
 failed=0
 skipped=0
