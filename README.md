@@ -604,9 +604,11 @@ never run `make` in a clone, the hook is not yet active; run `make setup`.
 push to `main`. It is the same gate as the pre-commit hook, so a commit that reached the repo with hooks
 bypassed or inactive still fails here.
 
-Local hooks stop honest mistakes; CI detects bypasses. Neither *prevents* a red
-commit from landing on `main` on its own — that requires a branch protection rule
-requiring the `make check` status check to pass before merge.
+Local hooks stop honest mistakes; CI detects bypasses. What *prevents* a red
+commit from landing on `main` is the repository's `main` ruleset: every change
+arrives through a squash-merged pull request whose `make check`, `make e2e`,
+`DCO`, `commit-lint` and `pr-lint` checks have passed, and every commit on
+`main` must be signed.
 
 ### E2E tests
 
