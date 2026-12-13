@@ -361,7 +361,7 @@ Before filing, gather enough information to write a useful issue. Adapt your que
 Once you have enough detail, compose a clear title and body, then file the issue using the `gh` CLI:
 
 ```
-gh issue create --repo mieubrisse/agenc --title "<concise title>" --body "<formatted body>"
+gh issue create --repo {{GITHUB_REPO}} --title "<concise title>" --body "<formatted body>"
 ```
 
 **Title guidelines:**

@@ -21,7 +21,7 @@ always-synced, etc.), and updates the clone's origin remote URL.
 Does NOT update existing missions that reference the old name.
 
 Accepts any of these formats for both arguments:
-  owner/repo                           - shorthand (e.g., mieubrisse/agenc)
+  owner/repo                           - shorthand (e.g., swade1987/agenc)
   github.com/owner/repo                - canonical name
   https://github.com/owner/repo        - URL
   git@github.com:owner/repo.git        - SSH URL

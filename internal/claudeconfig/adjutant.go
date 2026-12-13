@@ -25,8 +25,10 @@ var adjutantClaudeMdContent string
 func writeAdjutantAgentConfig(agentDirpath string, agencDirpath string) error {
 	// Write adjutant CLAUDE.md to agent/CLAUDE.md, replacing placeholders
 	// with actual values so the env var name stays in sync with the constant.
-	claudeMdContent := strings.ReplaceAll(adjutantClaudeMdContent,
-		"{{MISSION_UUID_ENV_VAR}}", config.MissionUUIDEnvVar)
+	claudeMdContent := strings.NewReplacer(
+		"{{MISSION_UUID_ENV_VAR}}", config.MissionUUIDEnvVar,
+		"{{GITHUB_REPO}}", config.AgencGitHubRepo,
+	).Replace(adjutantClaudeMdContent)
 	claudeMdFilepath := filepath.Join(agentDirpath, "CLAUDE.md")
 	if err := os.WriteFile(claudeMdFilepath, []byte(claudeMdContent), 0644); err != nil {
 		return stacktrace.Propagate(err, "failed to write adjutant CLAUDE.md to agent directory")

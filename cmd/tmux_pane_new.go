@@ -30,7 +30,7 @@ Must be run from inside a tmux session. Use -- to separate the
 command from agenc flags.
 
 Example:
-  agenc tmux pane new -- agenc mission new mieubrisse/agenc
+  agenc tmux pane new -- agenc mission new swade1987/agenc
   agenc tmux pane new --below -- agenc mission new
   agenc tmux pane new --detach -- tail -f /tmp/log`,
 	Args: cobra.MinimumNArgs(1),

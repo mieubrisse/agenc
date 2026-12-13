@@ -8,7 +8,7 @@ Add a repository to the repo library by cloning it into $AGENC_DIRPATH/repos/.
 
 Accepts any of these formats:
   repo                                 - shorthand (requires gh auth login)
-  owner/repo                           - shorthand (e.g., mieubrisse/agenc)
+  owner/repo                           - shorthand (e.g., swade1987/agenc)
   github.com/owner/repo                - canonical name
   https://github.com/owner/repo        - HTTPS URL
   git@github.com:owner/repo.git        - SSH URL

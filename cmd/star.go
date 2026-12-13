@@ -5,9 +5,11 @@ import (
 
 	"github.com/mieubrisse/stacktrace"
 	"github.com/spf13/cobra"
+
+	"github.com/odyssey/agenc/internal/config"
 )
 
-const githubRepoURL = "https://github.com/mieubrisse/agenc"
+const githubRepoURL = "https://github.com/" + config.AgencGitHubRepo
 
 var starCmd = &cobra.Command{
 	Use:   starCmdStr,

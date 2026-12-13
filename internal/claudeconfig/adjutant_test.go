@@ -212,4 +212,26 @@ func TestAdjutantClaudeMdContent(t *testing.T) {
 			t.Errorf("written CLAUDE.md missing env var reference $%s", config.MissionUUIDEnvVar)
 		}
 	})
+
+	// Feedback the Adjutant files must reach the repository this build comes
+	// from, which is the one `agenc star` opens, not a hardcoded upstream.
+	t.Run("written CLAUDE.md files feedback against AgenC's own repo", func(t *testing.T) {
+		agentDirpath := t.TempDir()
+		if err := writeAdjutantAgentConfig(agentDirpath, "/home/user/.agenc"); err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		data, err := os.ReadFile(filepath.Join(agentDirpath, "CLAUDE.md"))
+		if err != nil {
+			t.Fatalf("failed to read CLAUDE.md: %v", err)
+		}
+
+		content := string(data)
+		if strings.Contains(content, "{{GITHUB_REPO}}") {
+			t.Error("written CLAUDE.md still contains the unreplaced {{GITHUB_REPO}} placeholder")
+		}
+		want := "gh issue create --repo " + config.AgencGitHubRepo + " "
+		if !strings.Contains(content, want) {
+			t.Errorf("written CLAUDE.md does not file feedback with %q", want)
+		}
+	})
 }
