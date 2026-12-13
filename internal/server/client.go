@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -328,6 +329,13 @@ func (c *Client) ReloadMission(id string, prompt string, async bool) error {
 // the server fires any pending reload for the mission on this signal.
 func (c *Client) NotifyClaudeIdle(id string) error {
 	return c.Post("/missions/"+id+"/claude-idle", nil, nil)
+}
+
+// NotifyStatusChanged tells the server that the mission's Claude state has
+// changed, so a backend whose titles carry status can refresh them. The body
+// is empty: the server reads the live state from the wrapper. Best-effort.
+func (c *Client) NotifyStatusChanged(id string) error {
+	return c.Post("/missions/"+id+"/status-changed", nil, nil)
 }
 
 // AttachMission ensures the mission's wrapper is running in the pool and links
@@ -681,7 +689,31 @@ func (c *Client) ListWriteableCopies() ([]WriteableCopyResponse, error) {
 func (c *Client) decodeError(resp *http.Response) error {
 	var errResp errorResponse
 	if err := json.NewDecoder(resp.Body).Decode(&errResp); err != nil {
-		return stacktrace.NewError("server returned status %d", resp.StatusCode)
+		return &ResponseError{StatusCode: resp.StatusCode, Err: stacktrace.NewError("server returned status %d", resp.StatusCode)}
 	}
-	return fmt.Errorf("%s", errResp.Message)
+	return &ResponseError{StatusCode: resp.StatusCode, Err: fmt.Errorf("%s", errResp.Message)}
+}
+
+// ResponseError is the error a Client returns when the server answers with an
+// HTTP error status. Its message is the server's, so callers that only print
+// errors see no change; callers that must branch on the status use IsNotFound.
+type ResponseError struct {
+	StatusCode int
+	Err        error
+}
+
+func (e *ResponseError) Error() string {
+	if e.Err == nil {
+		return fmt.Sprintf("server returned status %d", e.StatusCode)
+	}
+	return e.Err.Error()
+}
+
+func (e *ResponseError) Unwrap() error { return e.Err }
+
+// IsNotFound reports whether err is a 404 from the server: the route does not
+// exist on that server version, or the resource it names does not.
+func IsNotFound(err error) bool {
+	var responseErr *ResponseError
+	return errors.As(err, &responseErr) && responseErr.StatusCode == http.StatusNotFound
 }

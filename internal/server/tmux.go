@@ -1,7 +1,9 @@
 package server
 
 import (
+	"errors"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/odyssey/agenc/internal/config"
@@ -23,7 +25,14 @@ const (
 //  3. Active session's auto_summary (from Claude or AgenC summarizer)
 //  4. Repo short name (from git_repo)
 //  5. Mission short ID (fallback)
+//
+// The mission's title lock is held for the whole body, so the state read and
+// the title write of one reconcile are never interleaved with another
+// reconcile of the same mission.
 func (s *Server) reconcileTmuxWindowTitle(missionID string) {
+	unlock := s.lockMissionTitle(missionID)
+	defer unlock()
+
 	// Step 1: Get the active session's metadata
 	activeSession, err := s.db.GetActiveSession(missionID)
 	if err != nil {
@@ -46,6 +55,30 @@ func (s *Server) reconcileTmuxWindowTitle(missionID string) {
 
 	bestTitle := determineBestTitle(activeSession, mission, repoTitle)
 
+	// Under a backend whose titles carry status (Rex), read the live Claude
+	// state from the wrapper. Under tmux the wrapper is never queried: tmux
+	// shows status as tab colours, and its titles stay byte-identical. A
+	// mission with no pane gets no title, so its wrapper is not asked either.
+	status := ""
+	hasPane := mission.TmuxPane != nil && *mission.TmuxPane != ""
+	if hasPane && s.terminal.TitleCarriesStatus() {
+		// A body carrying a status emoji would show a second, false status.
+		bestTitle = stripStatusEmoji(bestTitle)
+		wrapperStatus, err := s.queryWrapperStatus(missionID, wrapperQueryTimeout)
+		switch {
+		case errors.Is(err, errWrapperNotRunning):
+			// No wrapper, so no status: the title carries none.
+		case err != nil:
+			// The wrapper is running but its state could not be read. Renaming
+			// now would wipe the emoji the tab already shows, so keep it; the
+			// next notify or reconcile will read the state again.
+			s.logger.Printf("Tmux reconcile [%s]: keeping title, status read failed: %v", mission.ShortID, err)
+			return
+		default:
+			status = statusEmoji(wrapperStatus.ClaudeState)
+		}
+	}
+
 	s.logger.Printf("Tmux reconcile [%s]: bestTitle=%q (custom=%q, agencCustom=%q, auto=%q)",
 		mission.ShortID, bestTitle,
 		sessionField(activeSession, func(s *database.Session) string { return s.CustomTitle }),
@@ -53,8 +86,52 @@ func (s *Server) reconcileTmuxWindowTitle(missionID string) {
 		sessionField(activeSession, func(s *database.Session) string { return s.AutoSummary }),
 	)
 
-	// Step 4: Apply the title to tmux
-	s.applyTmuxTitle(mission, bestTitle)
+	// Step 4: Apply the title to the terminal
+	s.applyTmuxTitle(mission, bestTitle, status)
+}
+
+// statusEmoji maps a wrapper Claude state (getClaudeStateString) to the
+// status emoji a Rex tab title starts with. Unknown and empty states, which
+// include "no wrapper", map to "" so the title carries no status.
+func statusEmoji(claudeState string) string {
+	switch claudeState {
+	case "needs_attention":
+		return "🔴"
+	case "busy", "quota_blocked":
+		return "🟡"
+	case "idle":
+		return "🟢"
+	default:
+		return ""
+	}
+}
+
+// statusEmojiStripper removes every status emoji statusEmoji can return.
+var statusEmojiStripper = strings.NewReplacer("🔴", "", "🟡", "", "🟢", "")
+
+// stripStatusEmoji removes the status emoji from a title body, so a title such
+// as a /rename cannot spoof the status a Rex tab shows. composeWindowTitle
+// collapses any whitespace left behind.
+func stripStatusEmoji(title string) string {
+	return statusEmojiStripper.Replace(title)
+}
+
+// composeWindowTitle builds a window title: the repo emoji and title,
+// truncated to maxTmuxWindowTitleLen, with the status emoji prepended after
+// truncation so a long title can never push the status off the tab. With an
+// empty statusEmoji the result is byte-identical to the pre-status tmux title.
+func composeWindowTitle(repoEmoji, title, statusEmoji string) string {
+	return prependEmoji(statusEmoji, truncateTitle(prependEmoji(repoEmoji, title), maxTmuxWindowTitleLen))
+}
+
+// lockMissionTitle takes the per-mission title lock and returns its unlock
+// function. It covers one mission's compose-and-apply only; never hold it
+// across another mission's work.
+func (s *Server) lockMissionTitle(missionID string) (unlock func()) {
+	value, _ := s.titleLocks.LoadOrStore(missionID, &sync.Mutex{})
+	mu := value.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 // determineBestTitle picks the best available title using the priority chain.
@@ -117,9 +194,10 @@ func prependEmoji(emoji string, title string) string {
 	return emoji + "  " + title
 }
 
-// applyTmuxTitle applies a title to the tmux window for a mission, subject to
-// a sole-pane guard.
-func (s *Server) applyTmuxTitle(mission *database.Mission, title string) {
+// applyTmuxTitle applies a title to the terminal window for a mission, subject
+// to a sole-pane guard. statusEmoji is "" except under a backend whose titles
+// carry status.
+func (s *Server) applyTmuxTitle(mission *database.Mission, title, statusEmoji string) {
 	// No tmux pane registered -- mission is not running in tmux
 	if mission.TmuxPane == nil || *mission.TmuxPane == "" {
 		s.logger.Printf("Tmux reconcile [%s]: skipping — no tmux pane registered", mission.ShortID)
@@ -128,11 +206,8 @@ func (s *Server) applyTmuxTitle(mission *database.Mission, title string) {
 
 	paneID := *mission.TmuxPane
 
-	// Prepend emoji if configured
 	emoji := resolveEmojiForMission(s.agencDirpath, mission, s.getConfig())
-	fullTitle := prependEmoji(emoji, title)
-
-	truncatedTitle := truncateTitle(fullTitle, maxTmuxWindowTitleLen)
+	truncatedTitle := composeWindowTitle(emoji, title, statusEmoji)
 
 	// The backend applies the sole-pane guard: it only renames when this pane
 	// is the sole pane in its window, so a side shell is never clobbered.

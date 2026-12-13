@@ -11,8 +11,8 @@ var stashPopCmd = &cobra.Command{
 	Use:   popCmdStr,
 	Short: "Restore missions from a stash",
 	Long: `Restore all missions from a previously saved stash. Missions are
-re-started and their windows are linked back into the tmux sessions
-they were in at the time of the stash.
+re-started and their windows are linked back into the terminal sessions
+(tmux or Rex) they were in at the time of the stash.
 
 If there is only one stash, it is restored automatically. If multiple
 stashes exist, an interactive picker is shown.`,

@@ -107,6 +107,18 @@ type Wrapper struct {
 	// wrapper or its Claude child, so the main loop shuts both down.
 	missionDirGone chan struct{}
 
+	// statusReporter tells the server about each Claude state transition so a
+	// backend whose titles carry status (Rex) can refresh them. Set in
+	// setupRun before the main loop starts; nil for headless missions, and a
+	// nil reporter is a no-op.
+	statusReporter *statusReporter
+
+	// socketReady is closed once the wrapper's unix socket is listening, so
+	// the initial status report is not sent before the server's reconcile can
+	// read /status back. Nil when the wrapper was not built by NewWrapper.
+	socketReady     chan struct{}
+	socketReadyOnce sync.Once
+
 	// Window coloring configuration for tmux state feedback. Read from config.yml at startup.
 	// Empty strings mean that specific color setting is disabled.
 	windowBusyBackgroundColor      string
@@ -166,6 +178,7 @@ func NewWrapper(
 		claudeExited:                   make(chan error, 1),
 		commandCh:                      make(chan commandWithResponse, 1),
 		missionDirGone:                 make(chan struct{}, 1),
+		socketReady:                    make(chan struct{}),
 		claudeIdle:                     true,
 		windowBusyBackgroundColor:      titleCfg.GetBusyBackgroundColor(),
 		windowBusyForegroundColor:      titleCfg.GetBusyForegroundColor(),
@@ -231,6 +244,15 @@ func (w *Wrapper) setupRun(isResume bool) (*runResources, func(), error) {
 	// heartbeat reporting.
 	w.tmuxPaneID = paneIDFromEnv()
 
+	// Build the status reporter before any goroutine that reads
+	// w.statusReporter starts: the heartbeat loop calls RetryIfPending on it.
+	// It reports Claude state transitions to the server, and exists only in a
+	// Rex block; under tmux it is nil, and every call on it is a no-op.
+	w.statusReporter = newStatusReporterForPane(w.tmuxPaneID, func() error {
+		return w.client.NotifyStatusChanged(w.missionID)
+	}, w.logger)
+	go w.statusReporter.Run(ctx)
+
 	// Write initial heartbeat and start periodic heartbeat loop
 	if err := w.client.Heartbeat(w.missionID, w.tmuxPaneID, ""); err != nil {
 		w.logger.Warn("Failed to write initial heartbeat", "error", err)
@@ -245,6 +267,12 @@ func (w *Wrapper) setupRun(isResume bool) (*runResources, func(), error) {
 	// Start HTTP server for receiving commands (restart, status, etc.)
 	socketFilepath := config.GetMissionSocketFilepath(w.agencDirpath, w.missionID)
 	go startHTTPServer(ctx, socketFilepath, w, w.logger)
+
+	// The first status report waits for the socket to listen: the server
+	// answers by reading this wrapper's /status, and a read before the
+	// listener is up would find nothing. Transitions after that come from
+	// handleClaudeUpdate, which can only run once the socket is live.
+	go w.reportInitialStatus(ctx)
 
 	// Track whether a resumable conversation exists. For resumes, one already
 	// exists. For new missions, we start with false and flip to true when the
@@ -297,6 +325,29 @@ func (w *Wrapper) setupRun(isResume bool) (*runResources, func(), error) {
 	}
 
 	return res, cleanup, nil
+}
+
+// reportInitialStatus reports the wrapper's starting Claude state once the
+// socket is listening, so the window title shows a status from the start
+// rather than only after the first hook fires.
+func (w *Wrapper) reportInitialStatus(ctx context.Context) {
+	select {
+	case <-w.socketReady:
+	case <-ctx.Done():
+		return
+	}
+	w.stateMu.RLock()
+	w.statusReporter.Report(w.getClaudeStateString())
+	w.stateMu.RUnlock()
+}
+
+// markSocketReady records that the wrapper's socket is listening. Safe to call
+// more than once and on a wrapper with no readiness channel.
+func (w *Wrapper) markSocketReady() {
+	if w.socketReady == nil {
+		return
+	}
+	w.socketReadyOnce.Do(func() { close(w.socketReady) })
 }
 
 // spawnClaude starts a new Claude process, either resuming an existing session
@@ -527,7 +578,8 @@ const (
 
 // handleClaudeUpdate processes a claude_update command sent by hooks. It
 // updates the wrapper's idle state, hasConversation flag, needsAttention flag,
-// and sets tmux pane colors for visual feedback.
+// sets tmux pane colors for visual feedback, and reports the resulting state
+// to the server through statusReporter.
 func (w *Wrapper) handleClaudeUpdate(cmd Command) CommandResponse {
 	w.logger.Info("Received claude_update", "event", cmd.Event, "notification_type", cmd.NotificationType)
 
@@ -643,6 +695,11 @@ func (w *Wrapper) handleClaudeUpdate(cmd Command) CommandResponse {
 			}
 		}
 	}
+
+	// One report covers every arm above, the quota arms included. Report
+	// never blocks, which matters because stateMu is still held here and the
+	// server's reconcile reads /status under the same lock.
+	w.statusReporter.Report(w.getClaudeStateString())
 
 	return CommandResponse{Status: "ok"}
 }
@@ -826,6 +883,7 @@ func (w *Wrapper) writeHeartbeat(ctx context.Context) {
 			if err := w.client.Heartbeat(w.missionID, w.tmuxPaneID, lastPromptAtStr); err != nil {
 				w.logger.Warn("Failed to write heartbeat", "error", err)
 			}
+			w.statusReporter.RetryIfPending()
 		}
 	}
 }

@@ -374,6 +374,10 @@ func (b *Backend) HideWindow(paneID, session string) error {
 	return nil
 }
 
+// TitleCarriesStatus is false: tmux shows mission status in its status bar,
+// not in window names.
+func (b *Backend) TitleCarriesStatus() bool { return false }
+
 // SetTitle renames the window containing paneID, but only when the pane is the
 // sole pane in its window (a side shell the user split off shares the window,
 // and renaming would clobber what they see). applied=false with a nil error

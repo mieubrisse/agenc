@@ -1145,6 +1145,31 @@ func (s *Server) handleClaudeIdle(w http.ResponseWriter, r *http.Request) error 
 	return nil
 }
 
+// handleStatusChanged handles POST /missions/{id}/status-changed. The wrapper
+// invokes this when its Claude state changes, so a backend whose window titles
+// carry status (Rex) can refresh the title. The request body is ignored: the
+// server reads the live state from the wrapper itself.
+//
+// The reconcile runs in a goroutine and the 204 is written first. The wrapper
+// may notify while still holding its stateMu, and the reconcile queries the
+// wrapper's /status, which needs that lock; answering inline would make the
+// two wait on each other until the query timed out.
+func (s *Server) handleStatusChanged(w http.ResponseWriter, r *http.Request) error {
+	id := r.PathValue("id")
+
+	resolvedID, err := s.db.ResolveMissionID(id)
+	if err != nil {
+		return newHTTPError(http.StatusNotFound, "mission not found: "+id)
+	}
+
+	if s.terminal.TitleCarriesStatus() {
+		go s.reconcileTmuxWindowTitle(resolvedID)
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 // fireQueuedReload pulls a pending async reload for the mission and executes
 // the heavy reload path. Best-effort: if the pending entry has already been
 // claimed (by a concurrent claude-idle notification or queue-time fast path),

@@ -98,3 +98,9 @@ func TestSessionOfPaneAsksTmuxForTheSessionName(t *testing.T) {
 		t.Fatalf("tmux calls = %v, want %v", calls, want)
 	}
 }
+
+func TestTmuxTitleCarriesStatusIsFalse(t *testing.T) {
+	if NewBackend("pool", nil).TitleCarriesStatus() {
+		t.Fatal("tmux titles do not carry status; the status bar does")
+	}
+}

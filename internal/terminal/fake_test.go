@@ -189,3 +189,14 @@ func TestFakeSessionOfPane(t *testing.T) {
 		t.Error("injected error: want error")
 	}
 }
+
+func TestFakeTitleCarriesStatusFollowsField(t *testing.T) {
+	f := NewFake()
+	if f.TitleCarriesStatus() {
+		t.Fatal("zero Fake should report false")
+	}
+	f.CarriesStatus = true
+	if !f.TitleCarriesStatus() {
+		t.Fatal("Fake with CarriesStatus=true should report true")
+	}
+}

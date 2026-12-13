@@ -221,6 +221,19 @@ agenc server stop
 
 `agenc config get terminalBackend` shows the current value (`unset` means tmux), and `agenc config unset terminalBackend` returns to tmux.
 
+**Status emoji under Rex.** Each mission's tab name starts with a status emoji, for example `🔴  🦀 fix the login bug`:
+
+- 🔴 Claude needs the user: a permission or input dialog.
+- 🟡 Claude is working, which includes waiting out a usage limit.
+- 🟢 Claude finished its turn and is waiting for the next prompt.
+- No emoji means the mission's wrapper is not running.
+
+Missions started before upgrading AgenC do not report status; reload them (`agenc mission reload`) to get live status.
+
+The emoji shows in the Rex Mac and iPhone apps. Under tmux, tab names carry no status emoji; tmux keeps its tab colours.
+
+**Stash under Rex.** `agenc stash push` and `agenc stash pop` work under Rex and put each tab back in the Rex session it came from. A stash made under tmux and popped under Rex recreates those session names as Rex sessions.
+
 Trusting MCP Servers
 --------------------
 

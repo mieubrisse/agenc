@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode"
 
 	"github.com/mieubrisse/stacktrace"
 
@@ -473,21 +474,58 @@ func (b *Backend) FocusWindow(paneID, session string) {
 	}
 }
 
-// SetTitle labels the block's window, but only when the block is the window's
-// sole block; it returns (false, nil) when declined.
+// maxLabelRunes is Rex's window label limit.
+const maxLabelRunes = 128
+
+// TitleCarriesStatus is true: Rex has no status bar, so the tab name is the
+// only place a status emoji can show.
+func (b *Backend) TitleCarriesStatus() bool { return true }
+
+// isSpoofingRune reports bidirectional controls and line separators, which can
+// visually reverse or spoof a tab title. Other format characters (notably the
+// zero-width joiner, which multi-part emoji need) are deliberately kept.
+func isSpoofingRune(r rune) bool {
+	switch {
+	case r >= 0x202A && r <= 0x202E, r >= 0x2066 && r <= 0x2069:
+		return true
+	}
+	switch r {
+	case 0x200E, 0x200F, 0x061C, 0x2028, 0x2029:
+		return true
+	}
+	return false
+}
+
+// sanitizeLabel drops control and spoofing characters (a title may embed
+// escapes or newlines; invalid UTF-8 becomes U+FFFD) and caps the result at Rex's label limit.
+func sanitizeLabel(title string) string {
+	out := make([]rune, 0, len(title))
+	for _, r := range title {
+		if unicode.IsControl(r) || isSpoofingRune(r) {
+			continue
+		}
+		out = append(out, r)
+		if len(out) == maxLabelRunes {
+			break
+		}
+	}
+	return string(out)
+}
+
+// SetTitle labels the block's window. Unlike tmux, it does not decline when
+// the window holds more than one block: a Rex label belongs to the window, so
+// a split (a side shell) must not freeze the status emoji. It returns
+// (false, nil) only when the sanitized title is empty.
 func (b *Backend) SetTitle(paneID, title string) (bool, error) {
+	label := sanitizeLabel(title)
+	if label == "" {
+		return false, nil // nothing to show; leave the existing name alone
+	}
 	info, err := b.inspectBlock(paneID)
 	if err != nil {
 		return false, err
 	}
-	ids, err := b.windowBlocks(info)
-	if err != nil {
-		return false, err
-	}
-	if len(ids) != 1 {
-		return false, nil
-	}
-	if _, err := b.rex("window", "rename", "-s", info.SessionID, info.Block.WindowID, "--", title); err != nil {
+	if _, err := b.rex("window", "rename", "-s", info.SessionID, info.Block.WindowID, "--", label); err != nil {
 		return false, stacktrace.Propagate(err, "failed to rename Rex window '%v'", info.Block.WindowID)
 	}
 	return true, nil

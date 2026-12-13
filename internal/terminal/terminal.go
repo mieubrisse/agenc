@@ -46,7 +46,11 @@ type Backend interface {
 	ShowWindow(paneID, session string, focus bool) error     // tmux: link-window (+ FocusWindow when focus)
 	FocusWindow(paneID, session string)                      // best-effort: switch session to the window holding paneID
 	HideWindow(paneID, session string) error                 // tmux: unlink-window
-	SetTitle(paneID, title string) (applied bool, err error) // applied=false when pane is not sole pane
-	SendKeys(paneID string, keys []string) error             // tmux key names
+	SetTitle(paneID, title string) (applied bool, err error) // tmux: applied=false when pane is not sole pane
+	// TitleCarriesStatus reports whether the backend shows window titles as
+	// its tab names, so a status emoji belongs in the title. tmux shows status
+	// in its status bar instead and returns false.
+	TitleCarriesStatus() bool
+	SendKeys(paneID string, keys []string) error // tmux key names
 	RespawnPane(paneID, command string, beforeRespawn func() error) (newPaneID string, err error)
 }

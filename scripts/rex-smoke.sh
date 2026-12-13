@@ -81,6 +81,20 @@ window_in_session() {
     [ -n "$(rexc window ls -s "${1}" --json 2>/dev/null | jq -r --arg w "${2}" '.windows[] | select(.window_id == $w) | .window_id')" ]
 }
 block_exists() { rexc block inspect "${1}" --json >/dev/null 2>&1; }
+# first_grapheme TEXT: the first extended grapheme cluster of TEXT (perl's \X),
+# so a multi-code-point emoji would come back whole rather than split.
+first_grapheme() { printf '%s' "${1}" | perl -CSD -ne 'print $1 if /^(\X)/'; }
+# status_prefix SESSION WINDOW: the first grapheme of the window's label, which
+# under Rex is the status emoji ('<status>  <repo emoji> <title>').
+status_prefix() { first_grapheme "$(window_label "${1}" "${2}")"; }
+# prefix_is SESSION WINDOW EMOJI: for wait_until.
+prefix_is() { [ "$(status_prefix "${1}" "${2}")" = "${3}" ]; }
+# hook EVENT [PAYLOAD]: drives the wrapper through the real CLI Claude's hooks
+# call. The payload goes on stdin; the wrapper reads it only for Notification
+# and StopFailure, and only when hook_event_name matches the event.
+hook() {
+    printf '%s' "${2:-}" | "${agenc_test}" mission send claude-update "${mission_id}" "${1}"
+}
 
 db_filepath="_test-env/database.sqlite"
 mission_pane() { sqlite3 "${db_filepath}" "SELECT IFNULL(tmux_pane, '') FROM missions WHERE id = '${1}'"; }
@@ -238,6 +252,35 @@ check_eq "after attach the block is in the caller" "$(block_session "${pane}")" 
 check_eq_nonempty "after attach the PID is unchanged" "$(block_pid "${pane}")" "${pid}"
 
 # ---------------------------------------------------------------------------
+# 5b. Status emoji: each hook event changes the tab's leading emoji
+# ---------------------------------------------------------------------------
+echo "--- 5b. Status emoji ---"
+# Controls for the reader: it returns a whole leading emoji and nothing else,
+# and it returns nothing for an empty label.
+check_eq "first_grapheme reads a leading status emoji" "$(first_grapheme '🔴  🦀 title')" "🔴"
+check_eq "first_grapheme of an empty label is empty" "$(first_grapheme '')" ""
+# Positive control on the live tab before any event: a blank mission with no
+# prompt is idle, so the reader must print 🟢 here. A reader that always
+# printed nothing would fail this, and so cannot pass the checks below.
+wait_until 15 prefix_is "${caller_id}" "${window_id}" "🟢"
+check_eq "after attach the tab starts with 🟢 (idle)" "$(status_prefix "${caller_id}" "${window_id}")" "🟢"
+check "the 🟢 label still names the mission (${short_id})" text_has "$(window_label "${caller_id}" "${window_id}")" "${short_id}"
+# One step per hook event, each with the state the wrapper maps it to
+# (handleClaudeUpdate, getClaudeStateString) and the emoji the server maps that
+# state to (statusEmoji).
+status_step() {
+    local event="${1}" payload="${2}" want="${3}"
+    hook "${event}" "${payload}"
+    wait_until 15 prefix_is "${caller_id}" "${window_id}" "${want}"
+    check_eq "${event} gives ${want}" "$(status_prefix "${caller_id}" "${window_id}")" "${want}"
+    check "after ${event} the label still names the mission (${short_id})" text_has "$(window_label "${caller_id}" "${window_id}")" "${short_id}"
+}
+status_step UserPromptSubmit "" "🟡"
+status_step Notification '{"hook_event_name":"Notification","notification_type":"permission_prompt"}' "🔴"
+status_step PostToolUse "" "🟡"
+status_step Stop "" "🟢"
+
+# ---------------------------------------------------------------------------
 # 6. Reload: replacement block, stored pane updated
 # ---------------------------------------------------------------------------
 echo "--- 6. Reload ---"
@@ -285,6 +328,71 @@ reconcile_matched() { text_has "$(new_log)" 'Pane reconciliation: matched [1-9][
 wait_until 20 reconcile_matched
 check "restarted server's reconciliation matched the mission by wrapper PID" reconcile_matched
 check_eq_nonempty "stored pane is the current block after reconciliation" "$(mission_pane "${mission_id}")" "${new_pane}"
+
+# ---------------------------------------------------------------------------
+# 6c. Status survives a server restart
+# ---------------------------------------------------------------------------
+echo "--- 6c. Status survives a server restart ---"
+# Baseline: the reloaded wrapper starts idle, so the change to 🟡 below is new.
+wait_until 15 prefix_is "${caller_id}" "${window_id}" "🟢"
+check_eq "before the restart the tab starts with 🟢" "$(status_prefix "${caller_id}" "${window_id}")" "🟢"
+"${agenc_test}" server stop >/dev/null
+check "server stopped for the status restart" not server_running
+# The wrapper's status-changed notify fails here, with no server to take it.
+hook UserPromptSubmit
+"${agenc_test}" mission ls >/dev/null
+check "server auto-started after the status change" server_running
+# 25 s: two 10 s heartbeat ticks, on which the wrapper retries the send.
+wait_until 25 prefix_is "${caller_id}" "${window_id}" "🟡"
+check_eq "after the restart the tab shows 🟡 within 25 s" "$(status_prefix "${caller_id}" "${window_id}")" "🟡"
+check "after the restart the label still names the mission (${short_id})" text_has "$(window_label "${caller_id}" "${window_id}")" "${short_id}"
+
+# ---------------------------------------------------------------------------
+# 6d. Stash push and pop
+# ---------------------------------------------------------------------------
+echo "--- 6d. Stash push and pop ---"
+# Pop restores the only stash without a picker, so this run's must be the only one.
+in_caller stash_ls_before "${agenc_test} stash ls"
+check_eq "stash ls before the push exits 0" "$?" "0"
+check "no stash exists before the push" text_has "$(cat "${work_dirpath}/stash_ls_before.out" 2>/dev/null)" 'No stashed workspaces'
+in_caller stash_push "${agenc_test} stash push --force"
+check_eq "stash push --force exits 0" "$?" "0"
+check "stash push reports one mission stashed" text_has "$(cat "${work_dirpath}/stash_push.out" 2>/dev/null)" 'Stashed 1 mission'
+wait_until 15 not block_exists "${new_pane}"
+check "after push the mission block is gone" not block_exists "${new_pane}"
+check "after push the window is gone from the caller" not window_in_session "${caller_id}" "${window_id}"
+check "after push the window is not in the pool" not window_in_session "${pool_id}" "${window_id}"
+wrapper_dead() { ! kill -0 "${new_wpid}" 2>/dev/null; }
+wait_until 15 wrapper_dead
+check "after push the wrapper process exited" wrapper_dead
+check_eq_nonempty "the caller session still exists after the push" "$(session_id_for_label "${caller_label}")" "${caller_id}"
+in_caller stash_ls "${agenc_test} stash ls"
+check_eq "stash ls exits 0" "$?" "0"
+check "stash ls lists one stash with one mission" text_has "$(cat "${work_dirpath}/stash_ls.out" 2>/dev/null)" '[[:space:]]1[[:space:]]*$'
+in_caller stash_pop "${agenc_test} stash pop"
+check_eq "stash pop exits 0" "$?" "0"
+popped_pane_stored() { local p; p="$(mission_pane "${mission_id}")"; [ -n "${p}" ] && [ "${p}" != "${new_pane}" ]; }
+wait_until 30 popped_pane_stored
+popped_pane="$(mission_pane "${mission_id}")"
+check "after pop the stored pane is a new Rex block" text_has "${popped_pane}" '^block:'
+check_ne "after pop the block ID differs from the stashed one" "${popped_pane}" "${new_pane}"
+check_eq "after pop the block is in the caller session" "$(block_session "${popped_pane}")" "${caller_id}"
+popped_window="$(block_window "${popped_pane}")"
+popped_wpid_matches() { local w; w="$(wrapper_pid "${mission_id}")"; [ -n "${w}" ] && [ "${w}" != "${new_wpid}" ] && [ "$(block_pid "${popped_pane}")" = "${w}" ]; }
+wait_until 30 popped_wpid_matches
+popped_wpid="$(wrapper_pid "${mission_id}")"
+check_ne "after pop a new wrapper runs" "${popped_wpid}" "${new_wpid}"
+check_eq_nonempty "after pop the block's child PID is the new wrapper PID" "$(block_pid "${popped_pane}")" "${popped_wpid}"
+popped_label_named() { text_has "$(window_label "${caller_id}" "${popped_window}")" "${short_id}"; }
+wait_until 15 popped_label_named
+check "after pop the label names the mission (${short_id})" popped_label_named
+prefix_is_status() { case "$(status_prefix "${caller_id}" "${popped_window}")" in 🔴|🟡|🟢) return 0 ;; *) return 1 ;; esac; }
+wait_until 15 prefix_is_status
+check "after pop the label starts with a status emoji ($(status_prefix "${caller_id}" "${popped_window}"))" prefix_is_status
+# Section 7 stops the popped mission.
+new_pane="${popped_pane}"
+window_id="${popped_window}"
+new_wpid="${popped_wpid}"
 
 # ---------------------------------------------------------------------------
 # 7. Stop: the window goes

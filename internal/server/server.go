@@ -32,6 +32,12 @@ type Server struct {
 	listener      net.Listener
 	db            *database.DB
 
+	// titleLocks holds one *sync.Mutex per mission ID. reconcileTmuxWindowTitle
+	// holds a mission's lock while it composes and applies that mission's
+	// title, so a status change and a summary or /rename reconcile cannot
+	// overwrite each other with stale state. See lockMissionTitle.
+	titleLocks sync.Map
+
 	// terminal performs the mission pane and window operations the server
 	// needs (pool windows, linking, titles, keys, respawn). Production uses the
 	// tmux backend; tests inject a terminal.Fake. keybindings_writer.go still
@@ -386,6 +392,7 @@ func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("DELETE /missions/{id}", appHandler(s.requestLogger, s.stashGuard(s.handleDeleteMission)))
 	mux.Handle("POST /missions/{id}/reload", appHandler(s.requestLogger, s.stashGuard(s.handleReloadMission)))
 	mux.Handle("POST /missions/{id}/claude-idle", appHandler(s.requestLogger, s.handleClaudeIdle))
+	mux.Handle("POST /missions/{id}/status-changed", appHandler(s.requestLogger, s.handleStatusChanged))
 	mux.Handle("POST /missions/{id}/archive", appHandler(s.requestLogger, s.stashGuard(s.handleArchiveMission)))
 	mux.Handle("POST /missions/{id}/unarchive", appHandler(s.requestLogger, s.stashGuard(s.handleUnarchiveMission)))
 	mux.Handle("POST /missions/{id}/heartbeat", appHandler(s.requestLogger, s.handleHeartbeat))

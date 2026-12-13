@@ -94,6 +94,10 @@ func startHTTPServer(ctx context.Context, socketFilepath string, w *Wrapper, log
 		return
 	}
 
+	// The listener is accepting from here on: connections queue until Serve
+	// picks them up below.
+	w.markSocketReady()
+
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /status", handleStatus(w))
 	mux.HandleFunc("POST /claude-update", handleClaudeUpdateHTTP(w, logger))

@@ -139,3 +139,32 @@ func TestRunCustomTitleCycle_UnchangedTitleDoesNotWriteOrReconcile(t *testing.T)
 		t.Errorf("LastCustomTitleScanOffset = %d, want %d (offset must still advance)", got.LastCustomTitleScanOffset, expectedOffset)
 	}
 }
+
+// TestCustomTitleReconcileKeepsStatusPrefix verifies that a /rename picked up
+// by the custom-title loop keeps the Rex status prefix: the loop's reconcile
+// composes status, repo emoji and the new title together.
+func TestCustomTitleReconcileKeepsStatusPrefix(t *testing.T) {
+	s, fake, mission, paneID := newTitleTestMission(t, true)
+	startStubWrapper(t, s, mission.ID, "busy")
+
+	sess, err := s.db.CreateSession(mission.ID, "sess-status-prefix")
+	if err != nil {
+		t.Fatalf("CreateSession failed: %v", err)
+	}
+	content := `{"type":"custom-title","customTitle":"New Title"}` + "\n"
+	jsonlPath := writeSessionJSONL(t, s.agencDirpath, mission.ID, sess.ID, content)
+	info, err := os.Stat(jsonlPath)
+	if err != nil {
+		t.Fatalf("stat JSONL failed: %v", err)
+	}
+	if err := s.db.UpdateKnownFileSize(sess.ID, info.Size()); err != nil {
+		t.Fatalf("UpdateKnownFileSize failed: %v", err)
+	}
+
+	s.runCustomTitleCycle()
+
+	want := "🟡  🦀 New Title"
+	if got := fake.Titles[paneID]; got != want {
+		t.Errorf("SetTitle got %q, want %q", got, want)
+	}
+}

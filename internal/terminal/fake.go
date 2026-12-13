@@ -9,11 +9,12 @@ import (
 // Fake is an in-memory Backend for tests. It lives in a non-test file so other
 // packages' tests can import it. It is not safe for concurrent use.
 type Fake struct {
-	Calls        []string         // method names, in call order
-	Err          map[string]error // returned by the method of that name, when set
-	RespawnNewID string           // returned by RespawnPane; empty means the input pane ID
-	NotSolePane  map[string]bool  // panes for which SetTitle reports applied=false
-	PoolName     string           // session SessionOfPane reports for a pane no user session shows
+	Calls         []string         // method names, in call order
+	Err           map[string]error // returned by the method of that name, when set
+	RespawnNewID  string           // returned by RespawnPane; empty means the input pane ID
+	NotSolePane   map[string]bool  // panes for which SetTitle reports applied=false
+	PoolName      string           // session SessionOfPane reports for a pane no user session shows
+	CarriesStatus bool             // returned by TitleCarriesStatus
 
 	Titles    map[string]string   // paneID -> last applied title
 	Keys      map[string][]string // paneID -> every key sent
@@ -183,6 +184,9 @@ func (f *Fake) SetTitle(paneID, title string) (bool, error) {
 	f.Titles[paneID] = title
 	return true, nil
 }
+
+// TitleCarriesStatus returns the CarriesStatus field.
+func (f *Fake) TitleCarriesStatus() bool { return f.CarriesStatus }
 
 func (f *Fake) SendKeys(paneID string, keys []string) error {
 	if err := f.call("SendKeys"); err != nil {

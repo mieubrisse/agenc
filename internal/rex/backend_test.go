@@ -318,19 +318,23 @@ func windowsJSON(blocks ...string) []byte {
 
 const lsWindowsW = "--autostart=false window ls -s session:w --json"
 
-func TestSetTitleDeclinesWithTwoBlocks(t *testing.T) {
+// Rex labels belong to the window, not the block, so a window split into
+// several blocks is still renamed: declining would freeze the status emoji the
+// moment a side shell splits the mission's window.
+func TestSetTitleRenamesSplitWindow(t *testing.T) {
 	f := &fakeRex{answers: map[string][]byte{
 		inspectW1:  inspectJSON("session:w", "window:x"),
 		lsWindowsW: windowsJSON("block:w1", "block:side"),
+		"--autostart=false window rename -s session:w window:x -- t": nil,
 	}}
 	applied, err := newTestBackend(f).SetTitle("block:w1", "t")
-	if applied || err != nil {
-		t.Fatalf("applied=%v err=%v, want false, nil", applied, err)
+	if !applied || err != nil {
+		t.Fatalf("applied=%v err=%v, want true, nil", applied, err)
 	}
-	for _, c := range f.calls {
-		if len(c) > 2 && c[2] == "rename" {
-			t.Errorf("must not rename: %v", c)
-		}
+	last := f.calls[len(f.calls)-1]
+	want := []string{"--autostart=false", "window", "rename", "-s", "session:w", "window:x", "--", "t"}
+	if !reflect.DeepEqual(last, want) {
+		t.Errorf("argv = %v, want %v", last, want)
 	}
 }
 
