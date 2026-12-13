@@ -1,0 +1,40 @@
+name: commit-lint
+
+on:
+  pull_request:
+    types:
+      - opened
+      - edited
+      - synchronize
+
+permissions:
+  contents: read
+
+jobs:
+  commit-lint:
+    name: commit-lint
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      # The action lists the pull request's commits through the API.
+      pull-requests: read
+    # Dependabot's own commit messages don't pass commitlint's stricter
+    # subject-case/body-line-length rules (its PR titles do - pr-lint still
+    # runs for these). A job skipped by its own "if" reports as passing for
+    # required-status-check purposes, so this exempts Dependabot without
+    # weakening the check for anyone else.
+    if: github.event.pull_request.user.login != 'dependabot[bot]'
+    steps:
+      - name: Harden the runner (audit outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: wagoid/commitlint-github-action@b948419dd99f3fd78a6548d48f94e3df7f6bf3ed # v6.2.1
+        with:
+          # The action looks for commitlint.config.mjs by default and, without it, silently falls
+          # back to plain config-conventional, which would ignore this repository's config.
+          configFile: ./commitlint.config.cjs
