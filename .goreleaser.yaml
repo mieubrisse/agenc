@@ -1,5 +1,10 @@
 version: 2
 
+# Publishes the GitHub release and its binaries, and nothing else. Homebrew users
+# get the release through swade1987/homebrew-tap, whose own daily workflow builds
+# the formula from this release's source, tests it and commits it. That pull
+# model means this repository holds no token that can write to the tap.
+
 project_name: agenc
 
 before:
@@ -42,59 +47,3 @@ changelog:
       - "^test:"
       - "^ci:"
       - "^chore:"
-
-nfpms:
-  - id: packages
-    package_name: agenc
-    file_name_template: "{{ .ConventionalFileName }}"
-    vendor: mieubrisse
-    homepage: "https://github.com/mieubrisse/agenc"
-    maintainer: "mieubrisse"
-    description: "AgenC - Agent orchestration system"
-    license: "AGPL-3.0"
-    formats:
-      - deb
-    bindir: /usr/bin
-    section: utils
-    priority: optional
-    dependencies:
-      - gh
-      - fzf
-      - tmux
-    deb:
-      lintian_overrides:
-        - statically-linked-binary
-        - changelog-file-missing-in-native-package
-
-publishers:
-  - name: fury
-    ids:
-      - packages
-    cmd: >-
-      curl -sf -F package=@{{ .ArtifactPath }}
-      https://{{ .Env.FURY_PUSH_TOKEN }}@push.fury.io/mieubrisse/
-
-brews:
-  - name: agenc
-    repository:
-      owner: mieubrisse
-      name: homebrew-agenc
-      token: "{{ .Env.HOMEBREW_TAP_TOKEN }}"
-    directory: Formula
-    homepage: "https://github.com/mieubrisse/agenc"
-    description: "AgenC - Agent orchestration system"
-    license: "AGPL-3.0"
-    dependencies:
-      - name: gh
-      - name: fzf
-      - name: tmux
-    install: |
-      bin.install "agenc"
-    caveats: |
-      🚨 If the AgenC server is running, it is still using the old version.
-      The server will auto-restart on your next `agenc` CLI command, or you
-      can restart it now:
-
-        agenc server restart
-    test: |
-      system "#{bin}/agenc", "version"

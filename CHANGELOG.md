@@ -4,6 +4,55 @@ Changelog
 Breaking Changes
 ----------------
 
+### `--model`, `--effort` and `defaultModel` are gone; Claude flags go after `--`
+
+*Shipped in v0.16.0.*
+
+A mission used to carry its Claude flags in two places: `agenc mission new --model` and `--effort`, stored separately, and the ordered list given after `--`. They are now one list. Retired with it: the `--model` and `--effort` flags on `agenc mission new`, the `--default-model` flag on `agenc config repoConfig set`, the `defaultModel` key in `agenc config set`, `get` and `unset`, and the `defaultModel` keys in `config.yml`, top-level and per repo. A default model is an ordinary `claudeArgs` entry. Precedence is one rule: the top-level `claudeArgs`, then the repo's, then the mission's own list, and Claude takes the last value of a repeated flag.
+
+Existing missions keep their model and effort: the database migration moves each one into that mission's list.
+
+**Migration:**
+
+Write Claude flags after `--`:
+
+```
+# Before
+agenc mission new owner/repo --model opus --effort high
+
+# After
+agenc mission new owner/repo -- --model opus --effort high
+```
+
+Move `defaultModel` into `claudeArgs` **before** you run `agenc server restart` on the new version. AgenC refuses to load a `config.yml` that still sets it, and until it loads no mission starts. The error names the exact replacement for each key:
+
+```yaml
+# Before
+defaultModel: opus
+
+# After
+claudeArgs:
+  - --model
+  - opus
+```
+
+### AgenC now installs from `swade1987/tap`
+
+*Shipped in v0.16.0.*
+
+From v0.16.0 AgenC is released from [swade1987/agenc](https://github.com/swade1987/agenc), and Homebrew installs it from [swade1987/homebrew-tap](https://github.com/swade1987/homebrew-tap), which builds it from the release's source. `mieubrisse/agenc` stays at 0.15.0, and the Debian package on `apt.fury.io/mieubrisse` is no longer updated.
+
+**Migration:**
+
+```
+brew uninstall agenc
+brew untap mieubrisse/agenc
+brew install swade1987/tap/agenc
+agenc server restart
+```
+
+Until `agenc server restart` runs, AgenC warns `Server is running <old> but CLI is <new>`. On Linux, download the archive for your architecture from the [latest release](https://github.com/swade1987/agenc/releases/latest).
+
 ### AgenC no longer creates the tmux server, and tmux 3.2 is the minimum
 
 *Shipped in v0.15.0.*

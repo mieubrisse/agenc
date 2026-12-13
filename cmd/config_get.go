@@ -36,7 +36,7 @@ Supported keys:
   attachedMissionLimit                       Max missions attachable to non-pool tmux sessions concurrently (positive integer; unset = no cap)
   claudeArgs                                   Claude Code flags every mission starts with, ahead of its own (comma-separated, e.g., "--model,opus,--chrome"); a default model goes here
   claudeCodeOAuthToken                       Claude Code OAuth token (stored in secure token file, not config.yml); prefer 'agenc token set/clear'
-  paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-T agenc k")
+  paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
   sessionTitleMaxWords                       Max words in auto-generated session titles (default: 15; range: 3-50)
   terminalBackend                            Terminal multiplexer for mission windows: "tmux" or "rex" (default: "tmux"); read at server start: before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend), then run 'agenc server stop'
   tmuxWindowTitle.busyBackgroundColor        Background color for window tab when Claude is working (default: "colour018", empty = disable)

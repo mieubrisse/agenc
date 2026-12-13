@@ -63,8 +63,9 @@ local function palette(ctx)
     if why == "cancelled" then
       return
     end
-    -- The shipped Rex apps cannot show prompts yet. Open an fzf picker in a
-    -- floating layer instead; every other reason is still raised below.
+    -- The client that ran the action cannot show prompts ("rex do" from the
+    -- CLI is one). Open an fzf picker in a floating layer instead; every
+    -- other reason is still raised below.
     if why == "unsupported" or why == "no_client" then
       run(argv(ctx, "palette"), 10)
       return

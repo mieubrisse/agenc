@@ -65,9 +65,9 @@ paletteCommands:
     title: "Server logs"
     command: "agenc server logs"
 
-# Override the command palette keybinding (default: "-T agenc k")
+# Override the command palette keybinding (default: "-n C-y", Ctrl-y with no prefix)
 # The value is inserted verbatim after "bind-key" in the tmux config.
-# paletteTmuxKeybinding: "-T agenc p"    # still in agenc table, different key
+# paletteTmuxKeybinding: "-T agenc p"    # in the agenc table: prefix + a, then p
 # paletteTmuxKeybinding: "C-k"           # bind directly on prefix
 # Under Rex only -n keys are installed (agenc rex inject).
 
@@ -164,10 +164,10 @@ Each entry supports four fields:
 - Key present with `{}` (all fields empty): disabled entirely
 - Key present with some fields set: non-empty fields override defaults, empty fields keep defaults
 
-The palette keybinding defaults to `-T agenc k` (prefix + a, k). The value is inserted verbatim after `bind-key` in the generated tmux config, so you control the full binding:
+The palette keybinding defaults to `-n C-y` (Ctrl-y, no prefix). The value is inserted verbatim after `bind-key` in the generated tmux config, so you control the full binding:
 
 ```
-agenc config set paletteTmuxKeybinding "-T agenc p"  # still in agenc table, different key
+agenc config set paletteTmuxKeybinding "-T agenc p"  # in the agenc table: prefix + a, then p
 agenc config set paletteTmuxKeybinding "C-k"         # bind directly on prefix (no agenc table)
 agenc config get paletteTmuxKeybinding               # check current value
 agenc config unset paletteTmuxKeybinding             # revert to default

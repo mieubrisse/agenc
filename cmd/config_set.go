@@ -22,7 +22,7 @@ Supported keys:
   attachedMissionLimit                       Max missions attachable to non-pool tmux sessions concurrently (positive integer; unset = no cap)
   claudeArgs                                   Claude Code flags every mission starts with, ahead of its own (comma-separated, e.g., "--model,opus,--chrome"; empty to clear); a default model goes here
   claudeCodeOAuthToken                       Claude Code OAuth token (stored in secure token file, not config.yml); prefer 'agenc token set/clear'
-  paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-T agenc k")
+  paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
   sessionTitleMaxWords                       Max words in auto-generated session titles (default: 15; range: 3-50)
   terminalBackend                            Terminal multiplexer for mission windows: "tmux" or "rex" (default: "tmux"); read at server start: before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend), then run 'agenc server stop'
   tmuxWindowTitle.busyBackgroundColor        Background color for window tab when Claude is working (default: "colour018", empty = disable)
@@ -31,13 +31,13 @@ Supported keys:
   tmuxWindowTitle.attentionForegroundColor   Foreground color for window tab when Claude needs attention (default: "", empty = disable)
 
 The paletteTmuxKeybinding value is inserted verbatim after "bind-key" in the
-tmux config. By default ("-T agenc k") it lives in the agenc key table, reached
-via prefix + a. To make a global keybinding that works anywhere without a prefix,
-use "-n BINDING". For example:
+tmux config. By default ("-n C-y") Ctrl-y opens the palette anywhere, with no
+prefix. To put it in the agenc key table instead, reached via prefix + a, use
+"-T agenc KEY". For example:
 
-  agenc config set paletteTmuxKeybinding "-n C-y"
+  agenc config set paletteTmuxKeybinding "-T agenc k"
 
-This binds Ctrl-y globally so the palette opens with a single keystroke.
+This opens the palette with prefix + a, then k.
 
 Window coloring examples:
 

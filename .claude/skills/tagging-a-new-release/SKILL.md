@@ -11,7 +11,7 @@ description: >-
 Tagging a New Release
 =====================
 
-This project uses **semantic versioning** (semver) and **GoReleaser**. Releases are triggered by pushing a Git tag — CI handles the build, binary compilation, and Homebrew tap update automatically. Do not run GoReleaser locally.
+This project uses **semantic versioning** (semver) and **GoReleaser**. Releases are triggered by pushing a Git tag: CI builds the binaries and publishes the GitHub release on `swade1987/agenc`. Homebrew users get it through `swade1987/homebrew-tap`, whose own daily `bump` workflow builds the formula from the release's source, tests it and commits it; this repository pushes nothing to the tap. Do not run GoReleaser locally.
 
 A release is not finished when the workflow goes green. GoReleaser publishes a body nobody wrote, and steps 8 and 9 below replace it. Stopping at green ships a release whose notes are a commit list.
 
@@ -128,18 +128,18 @@ If the tag already exists, stop and tell the user — do not delete it.
 
 ### 7. Verify the workflow for *this* tag
 
-The tag push triggers `.github/workflows/release.yml`, which runs GoReleaser to build binaries and update the Homebrew tap.
+The tag push triggers `.github/workflows/release.yml`, which runs GoReleaser to build the binaries and publish the GitHub release.
 
 **Identify the run by its tag, not by recency.** For a tag-triggered run, `headBranch` holds the tag name, so filter on it:
 
 ```bash
-gh run list --repo mieubrisse/agenc --workflow=release.yml --branch v<version> \
+gh run list --repo swade1987/agenc --workflow=release.yml --branch v<version> \
   --json headBranch,status,conclusion,createdAt
 ```
 
 Do not use `--limit=1` without `--branch`. GitHub takes a few seconds to register a new run, so the most recent row immediately after a push is the *previous* release's — `completed` and `success` — and reading it as this release's result sends you into step 8 while GoReleaser is still running, which is exactly the clobber that step warns about.
 
-If the run is in progress, stream it with `gh run watch <run-id> --repo mieubrisse/agenc`.
+If the run is in progress, stream it with `gh run watch <run-id> --repo swade1987/agenc`.
 
 The release is not finished until the run for this tag reports success. If it fails, investigate, and then re-read the three invariants above before doing anything about the tag.
 
@@ -192,8 +192,8 @@ Spawn a subagent to review the drafted notes against the code, giving it the not
 Only after step 7 reports success for this tag. GoReleaser writes the body when it publishes the release, so an edit issued while the run is still going is overwritten with no error and no sign it happened.
 
 ```bash
-gh release edit v<version> --repo mieubrisse/agenc --notes-file <path-from-step-8>
-gh release view v<version> --repo mieubrisse/agenc --json body -q .body
+gh release edit v<version> --repo swade1987/agenc --notes-file <path-from-step-8>
+gh release view v<version> --repo swade1987/agenc --json body -q .body
 ```
 
 Read the output of the second command. It confirms the notes landed, though only as of that moment — it cannot catch a later overwrite, which is why the ordering above matters more than the read-back.
@@ -203,8 +203,8 @@ Read the output of the second command. It confirms the notes landed, though only
 Report:
 
 - The version released, and a link to the GitHub release page
-- That `brew upgrade agenc` picks it up
-- Whether the Homebrew tap formula actually updated, if you checked it
+- Whether the tap's formula moved to this version. The `bump` workflow in `swade1987/homebrew-tap` runs daily and can be started by hand (`gh workflow run bump.yml --repo swade1987/homebrew-tap`); read `Formula/agenc.rb` on the tap's `main` rather than assuming
+- That `brew upgrade agenc` picks it up once the formula has moved, and not before
 - Anything you could not verify, named as unverified
 
 *Maintainer lineage for this skill — why each step exists, what it was built from, and its relationship to the global `new-semver-release` skill — lives in `design.md` beside this file.*
