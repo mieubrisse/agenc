@@ -2,9 +2,11 @@ name: CI
 
 # Runs the same quality gate as the pre-commit hook (`make check`), so a commit
 # that reached the repo with hooks bypassed or inactive is still caught here.
+# A pull request runs it once, through the pull_request event; main runs it
+# again after each merge. Pushing to every branch as well ran it twice per PR.
 on:
   push:
-    branches: ["**"]
+    branches: [main]
   pull_request:
 
 # Supersede in-flight runs for the same ref. Many agents push to the same branch
