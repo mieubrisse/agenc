@@ -1,10 +1,25 @@
 // Package terminal defines Backend, the interface through which the AgenC
 // server performs mission pane and window operations. tmux is the first
 // implementation; the interface exists so another terminal backend can follow
-// without that server code changing. Keybinding installation
-// (internal/server/keybindings_writer.go) still calls the tmux package
-// directly and is handled with keybindings in M4.
+// without that server code changing. Keybinding installation is not part of
+// Backend: internal/server/keybindings_writer.go writes tmux's file, and
+// "agenc rex inject" (internal/rex/install.go) installs Rex's agenc.lua.
 package terminal
+
+import "errors"
+
+// ErrUnsupportedKey is wrapped by a backend's SendKeys error when a key name
+// has no equivalent the backend can send. It is the caller's mistake, not a
+// server failure.
+var ErrUnsupportedKey = errors.New("unsupported key")
+
+// Paster is implemented by a backend that can paste text into a pane as one
+// bracketed paste. It is separate from Backend because tmux pastes through a
+// buffer the CLI loads itself (cmd/mission_draft.go), so only a backend with no
+// such path needs it. The server answers 501 when its backend is not a Paster.
+type Paster interface {
+	Paste(paneID, text string) error
+}
 
 // PaneInfo is a mission pane and the PID of its root process. PID is 0 when the
 // caller asked ListMissionPanes not to resolve PIDs.

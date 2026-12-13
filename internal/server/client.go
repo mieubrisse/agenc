@@ -215,6 +215,9 @@ type ListMissionsRequest struct {
 	SourceID        string
 	Since           *time.Time
 	Until           *time.Time
+	// ShownWithPane, when set, keeps only missions shown in the session that
+	// shows this pane (a Rex block ID); the server resolves the session.
+	ShownWithPane string
 }
 
 // ListMissions fetches missions from the server with optional filtering.
@@ -235,6 +238,9 @@ func (c *Client) ListMissions(req ListMissionsRequest) ([]*database.Mission, err
 	}
 	if req.Until != nil {
 		params = append(params, "until="+req.Until.UTC().Format(time.RFC3339))
+	}
+	if req.ShownWithPane != "" {
+		params = append(params, "shown_with_pane="+url.QueryEscape(req.ShownWithPane))
 	}
 	if len(params) > 0 {
 		path += "?" + strings.Join(params, "&")
@@ -361,6 +367,12 @@ func (c *Client) DetachMission(id string, tmuxSession string, callingPane string
 func (c *Client) SendKeys(id string, keys []string) error {
 	body := SendKeysRequest{Keys: keys}
 	return c.Post("/missions/"+id+"/send-keys", body, nil)
+}
+
+// PasteToMission pastes text into a running mission's pane as one bracketed
+// paste. The server answers 501 when its terminal backend cannot paste.
+func (c *Client) PasteToMission(id, text string) error {
+	return c.Post("/missions/"+id+"/paste", PasteRequest{Text: text}, nil)
 }
 
 // CreateMission creates a new mission via the server.

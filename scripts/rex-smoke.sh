@@ -20,6 +20,14 @@
 #
 # The CLI runs inside a block of the caller session through `rex run -s
 # <caller>`, so it carries REX_BLOCK exactly as a user's command would.
+#
+# Sections 7a-7d check the keybindings. `agenc rex inject` writes agenc.lua
+# under _test-env/rex (REX_CONFIG points there; under AGENC_TEST_ENV inject
+# refuses anything outside the test env and never reloads Rex), and each key's
+# action runs through `rex do agenc.lua --action ...`, as Rex runs it for a key
+# press. The user's own Rex config and keymap are never touched. A second
+# mission runs a stand-in claude that echoes what it reads, so pastes and
+# send-keys can be read back with `rex capture`.
 set -uo pipefail
 
 script_dirpath="$(cd "$(dirname "${0}")" && pwd -P)"
@@ -65,7 +73,31 @@ server_running() {
     [ -n "${p}" ] && kill -0 "${p}" 2>/dev/null
 }
 
-rexc() { rex --autostart=false "$@"; }
+# bounded SECONDS CMD...: runs CMD, killed by SIGALRM after SECONDS (stock
+# macOS has no timeout(1); an alarm survives exec). A cut-off call exits 142
+# and is recorded in the timeouts file, and every recorded timeout is a FAIL
+# in the summary, so a stalled step can never pass. Only real programs can be
+# bounded; shell functions are bounded through the calls they make.
+bounded() {
+    local secs="${1}" rc; shift
+    perl -e '$s = shift @ARGV; alarm $s; exec { $ARGV[0] } @ARGV or die "exec $ARGV[0]: $!\n"' "${secs}" "$@"
+    rc=$?
+    if [ "${rc}" -eq 142 ]; then
+        printf 'timed out after %ss: %s\n' "${secs}" "$*" >> "${timeouts_filepath:-/dev/null}"
+    fi
+    return "${rc}"
+}
+# report_timeouts FILE: one FAIL line per timeout recorded in FILE.
+report_timeouts() {
+    local line
+    [ -s "${1}" ] || return 0
+    while IFS= read -r line; do fail "${line}"; done < "${1}"
+}
+
+rexc() { bounded 30 rex --autostart=false "$@"; }
+# agenct runs the test-env CLI with a bound. Server starts and mission
+# commands can take a while; none legitimately needs a minute.
+agenct() { bounded 60 "${agenc_test}" "$@"; }
 
 session_id_for_label() {
     rexc ls --json | jq -r --arg l "${1}" '.sessions[] | select(.label == $l) | .session_id'
@@ -93,7 +125,7 @@ prefix_is() { [ "$(status_prefix "${1}" "${2}")" = "${3}" ]; }
 # call. The payload goes on stdin; the wrapper reads it only for Notification
 # and StopFailure, and only when hook_event_name matches the event.
 hook() {
-    printf '%s' "${2:-}" | "${agenc_test}" mission send claude-update "${mission_id}" "${1}"
+    printf '%s' "${2:-}" | agenct mission send claude-update "${mission_id}" "${1}"
 }
 
 db_filepath="_test-env/database.sqlite"
@@ -105,7 +137,7 @@ wrapper_pid() { cat "_test-env/missions/${1}/pid" 2>/dev/null; }
 # the exit status is CMD's.
 in_caller() {
     local out="${work_dirpath}/${1}.out"
-    rexc run -s "${caller_id}" -c "${repo_dirpath}" --focus=false --wait --json -- \
+    bounded 120 rex --autostart=false run -s "${caller_id}" -c "${repo_dirpath}" --focus=false --wait --json -- \
         sh -c "{ ${2}; } > '${out}' 2>&1" >/dev/null
 }
 
@@ -147,7 +179,35 @@ caller_label="agenc-${ns}"
 pool_label="agenc-${ns}-pool"
 work_dirpath="$(mktemp -d "${TMPDIR:-/tmp}/rex-smoke.XXXXXX")"
 mission_id=""
+mission2_id=""
 caller_id=""
+timeouts_filepath="${work_dirpath}/timeouts"
+: > "${timeouts_filepath}"
+# Whole-run watchdog, behind the per-call bounds: on expiry it sends TERM to
+# this script, whose TERM trap exits through the EXIT trap so cleanup runs,
+# then TERMs the script's children so a foreground call it is waiting on
+# returns. REX_SMOKE_DEADLINE (seconds) overrides it.
+smoke_deadline="${REX_SMOKE_DEADLINE:-900}"
+perl -e '($p, $s) = @ARGV; sleep $s; kill "TERM", $p; exec "pkill", "-TERM", "-P", $p' "$$" "${smoke_deadline}" &
+watchdog_pid=$!
+on_watchdog() {
+    trap - TERM
+    fail "the smoke ran past its ${smoke_deadline}s watchdog"
+    report_timeouts "${timeouts_filepath}"
+    echo "rex-smoke: ${passed} passed, ${failed} failed"
+    exit 1
+}
+trap on_watchdog TERM
+
+# Self-test of the bound: a stalled call is cut off, recorded, and reported
+# as a FAIL. It writes to its own file, so the real run's tally is untouched.
+selftest_filepath="${work_dirpath}/selftest-timeouts"
+timeouts_filepath="${selftest_filepath}" bounded 1 sleep 30
+check_eq "self-test: a stalled call is cut off at its bound (exit 142)" "$?" "142"
+check "self-test: the cut-off is recorded with its command" text_has "$(cat "${selftest_filepath}")" '^timed out after 1s: sleep 30$'
+selftest_report="$(passed=0; failed=0; report_timeouts "${selftest_filepath}"; echo "failed=${failed}")"
+check "self-test: a recorded timeout is reported as FAIL" text_has "${selftest_report}" '^FAIL: timed out after 1s: sleep 30$'
+check "self-test: a recorded timeout counts as a failure" text_has "${selftest_report}" '^failed=1$'
 
 echo "Namespace: ${ns} (caller '${caller_label}', pool '${pool_label}')"
 echo "--- rex ls before ---"
@@ -155,16 +215,27 @@ rexc ls
 
 cleanup() {
     echo "--- Cleanup ---"
-    if [ -n "${mission_id}" ]; then
-        "${agenc_test}" mission stop "${mission_id}" >/dev/null 2>&1 || true
-    fi
-    "${agenc_test}" server stop >/dev/null 2>&1 || true
+    # The summary has already counted the run's timeouts.
+    timeouts_filepath="${timeouts_filepath}.cleanup"
+    local m
+    for m in "${mission_id}" "${mission2_id}"; do
+        [ -n "${m}" ] && { agenct mission stop "${m}" >/dev/null 2>&1 || true; }
+    done
+    # Side Draft deliberately keeps its draft file; this run's mission is new,
+    # so the files named after its short ID are ours to remove.
+    if [ -n "${short2:-}" ]; then rm -f "${TMPDIR:-/tmp}"/agenc-draft-"${short2}"-*.md; fi
+    agenct server stop >/dev/null 2>&1 || true
     local label id
     for label in "${caller_label}" "${pool_label}"; do
         for id in $(session_id_for_label "${label}"); do
             rexc kill "${id}" >/dev/null && echo "killed Rex session ${label} (${id})"
         done
     done
+    kill "${watchdog_pid}" 2>/dev/null
+    # Timeouts in cleanup itself come after the summary; still show them.
+    local before_cleanup="${failed}"
+    report_timeouts "${timeouts_filepath}.cleanup"
+    [ "${failed}" -eq "${before_cleanup}" ] || echo "rex-smoke: cleanup had $((failed - before_cleanup)) timeouts"
     rm -rf "${work_dirpath}"
     echo "--- rex ls after ---"
     rexc ls
@@ -179,12 +250,12 @@ for label in "${caller_label}" "${pool_label}"; do
 done
 
 # The server reads terminalBackend at start, so stop it before switching.
-"${agenc_test}" server stop >/dev/null 2>&1 || true
-"${agenc_test}" config set terminalBackend rex >/dev/null
+agenct server stop >/dev/null 2>&1 || true
+agenct config set terminalBackend rex >/dev/null
 log_filepath="_test-env/server/server.log"
 run_log_start="$(cat "${log_filepath}" 2>/dev/null | wc -l | tr -d ' ')"
-"${agenc_test}" server start >/dev/null
-check_eq "test env uses the rex backend" "$("${agenc_test}" config get terminalBackend)" "rex"
+agenct server start >/dev/null
+check_eq "test env uses the rex backend" "$(agenct config get terminalBackend)" "rex"
 
 # ---------------------------------------------------------------------------
 # 1. Caller session
@@ -193,6 +264,9 @@ echo "--- 1. Caller session ---"
 caller_id="$(rexc new "${caller_label}" --json | jq -r '.session_id')"
 check_ne "rex new created the caller session" "${caller_id}" "null"
 [ -n "${caller_id}" ] && [ "${caller_id}" != "null" ] || { echo "rex-smoke: cannot continue without a caller session"; exit 1; }
+# The caller's own shell, a block with no mission behind it (section 7b).
+caller_shell_block="$(rexc block ls -s "${caller_id}" --json | jq -r '.blocks[0].block_id')"
+check "the caller session has a plain shell block" text_has "${caller_shell_block}" '^block:'
 
 # ---------------------------------------------------------------------------
 # 2. mission new --blank, run inside a block of the caller session
@@ -305,7 +379,7 @@ check_eq_nonempty "new block's child PID is the new wrapper PID" "$(block_pid "$
 # 6b. Server restart: pane reconciliation matches the wrapper PID under Rex
 # ---------------------------------------------------------------------------
 echo "--- 6b. Server restart reconciles the pane ---"
-"${agenc_test}" server stop >/dev/null
+agenct server stop >/dev/null
 check "server stopped" not server_running
 # The server log is appended to, so the lines past this count are the
 # restarted server's. A heartbeat also writes the stored pane (the wrapper
@@ -321,7 +395,7 @@ pre_restart_log="$(sed -n "$((run_log_start + 1)),${log_lines_before}p" "${log_f
 check "pre-restart log has this run's reconcile line with 0 matches" text_has "${pre_restart_log}" 'Pane reconciliation: matched 0 missions to pool panes'
 check "pre-restart log has no reconcile line with a match" not text_has "${pre_restart_log}" 'Pane reconciliation: matched [1-9][0-9]* missions to pool panes'
 # Any server command auto-starts the server.
-"${agenc_test}" mission ls >/dev/null
+agenct mission ls >/dev/null
 check "server auto-started" server_running
 new_log() { tail -n +"$((log_lines_before + 1))" "${log_filepath}"; }
 reconcile_matched() { text_has "$(new_log)" 'Pane reconciliation: matched [1-9][0-9]* missions to pool panes'; }
@@ -336,11 +410,11 @@ echo "--- 6c. Status survives a server restart ---"
 # Baseline: the reloaded wrapper starts idle, so the change to 🟡 below is new.
 wait_until 15 prefix_is "${caller_id}" "${window_id}" "🟢"
 check_eq "before the restart the tab starts with 🟢" "$(status_prefix "${caller_id}" "${window_id}")" "🟢"
-"${agenc_test}" server stop >/dev/null
+agenct server stop >/dev/null
 check "server stopped for the status restart" not server_running
 # The wrapper's status-changed notify fails here, with no server to take it.
 hook UserPromptSubmit
-"${agenc_test}" mission ls >/dev/null
+agenct mission ls >/dev/null
 check "server auto-started after the status change" server_running
 # 25 s: two 10 s heartbeat ticks, on which the wrapper retries the send.
 wait_until 25 prefix_is "${caller_id}" "${window_id}" "🟡"
@@ -406,6 +480,282 @@ check "the window is gone from the caller" not window_in_session "${caller_id}" 
 check "the window is not in the pool" not window_in_session "${pool_id}" "${window_id}"
 check "the wrapper process exited" not kill -0 "${new_wpid}" 2>/dev/null
 
+# ---------------------------------------------------------------------------
+# 7a. Generated config: rex inject into the test env, never the user's config
+# ---------------------------------------------------------------------------
+echo "--- 7a. Generated config ---"
+# A stand-in claude, so the checks below can read what reaches the mission's
+# block: it echoes every byte it reads, one read per line, printable ASCII as
+# itself and anything else as <hh>.
+fakebin_dirpath="${work_dirpath}/fakebin"
+mkdir -p "${fakebin_dirpath}"
+cat > "${fakebin_dirpath}/claude" <<'EOF'
+#!/usr/bin/perl
+$| = 1;
+system("stty raw -echo");
+print "RAWCAT READY\r\n";
+while (sysread(STDIN, my $buf, 4096)) {
+    my $out = "";
+    for my $c (split //, $buf) {
+        my $o = ord $c;
+        $out .= ($o >= 32 && $o < 127) ? $c : sprintf("<%02x>", $o);
+    }
+    print "$out\r\n";
+}
+EOF
+chmod +x "${fakebin_dirpath}/claude"
+
+test_env_dirpath="$(cd _test-env && pwd -P)"
+rex_config_filepath="${test_env_dirpath}/rex/init.lua"
+agenc_lua_filepath="${test_env_dirpath}/rex/agenc.lua"
+keymap_generation() { rexc keymap --json | jq -r '.config.generation'; }
+generation_before="$(keymap_generation)"
+inject_out="$(REX_CONFIG="${rex_config_filepath}" agenct rex inject 2>&1)"
+check_eq "rex inject into the test env exits 0" "$?" "0"
+check "inject wrote agenc.lua in the test env" text_has "${inject_out}" "${agenc_lua_filepath}"
+check "inject did not reload Rex" text_has "${inject_out}" '^Did not reload Rex: AGENC_TEST_ENV is set'
+check_eq_nonempty "the Rex server's config generation is unchanged" "$(keymap_generation)" "${generation_before}"
+# agenc_binding_count JSON: how many of a keymap's bindings come from
+# agenc.lua. It fails, printing nothing, unless .bindings is an array, so a
+# missing or renamed field cannot read as "no AgenC binding".
+agenc_binding_count() {
+    printf '%s' "${1}" | jq -r 'if (.bindings | type) == "array"
+        then [.bindings[] | select((.source // "") | startswith("agenc.lua"))] | length
+        else error("keymap has no bindings array") end' 2>/dev/null
+}
+check_eq "control: the probe counts a binding from agenc.lua" "$(agenc_binding_count '{"bindings":[{"source":"agenc.lua:110"},{"source":"init.lua:3"}]}')" "1"
+check_eq "control: the probe gives nothing without a bindings array" "$(agenc_binding_count '{"config":{}}')" ""
+check_eq "rex keymap shows no AgenC binding" "$(agenc_binding_count "$(rexc keymap --json)")" "0"
+check_out="$(rexc config check "${agenc_lua_filepath}" --json)"
+check_eq "rex config check on agenc.lua exits 0" "$?" "0"
+check_eq "rex config check reports no diagnostics" "$(printf '%s' "${check_out}" | jq '.diagnostics | length')" "0"
+check_eq "rex config check reports 2 actions" "$(printf '%s' "${check_out}" | jq '.actions | length')" "2"
+check_eq "both actions' source is agenc.lua" "$(printf '%s' "${check_out}" | jq -r '[.actions[].source | select(startswith("agenc.lua:"))] | length')" "2"
+# Positive control: the same file with a stray quote must fail the same check.
+mkdir -p "${work_dirpath}/broken"
+{ cat "${agenc_lua_filepath}"; echo '"'; } > "${work_dirpath}/broken/agenc.lua"
+broken_out="$(rexc config check "${work_dirpath}/broken/agenc.lua" --json 2>/dev/null)"
+check_eq "rex config check fails on a broken copy (exit 1)" "$?" "1"
+check "the broken copy's diagnostic is an error" text_has "$(printf '%s' "${broken_out}" | jq -r '.diagnostics[].severity')" '^error$'
+
+# ---------------------------------------------------------------------------
+# 7b. Each key's action, through rex do, from a running mission's block
+# ---------------------------------------------------------------------------
+echo "--- 7b. Keybinding actions ---"
+# The server's PATH is what the mission's wrapper finds claude on.
+agenct server stop >/dev/null
+PATH="${fakebin_dirpath}:${PATH}" agenct server start >/dev/null
+check "server restarted with the stand-in claude" server_running
+in_caller new2 "${agenc_test} mission new --blank"
+check_eq "second mission new exits 0" "$?" "0"
+short2="$(sed -n 's/^Created mission: \([0-9a-f]*\).*/\1/p' "${work_dirpath}/new2.out" | head -1)"
+mission2_id="$(sqlite3 "${db_filepath}" "SELECT id FROM missions WHERE short_id = '${short2}'")"
+check_ne "the second mission is in the database" "${mission2_id}" ""
+[ -n "${mission2_id}" ] || { echo "rex-smoke: cannot continue without a second mission"; cat "${work_dirpath}/new2.out"; exit 1; }
+pane2_stored() { [ -n "$(mission_pane "${mission2_id}")" ]; }
+wait_until 15 pane2_stored
+pane2="$(mission_pane "${mission2_id}")"
+window2="$(block_window "${pane2}")"
+check_eq "the second mission's block is in the caller" "$(block_session "${pane2}")" "${caller_id}"
+capture() { rexc capture -b "${1}" --trim --unwrap 2>/dev/null; }
+stand_in_ready() { text_has "$(capture "${pane2}")" 'RAWCAT READY'; }
+wait_until 15 stand_in_ready
+check "the mission's block runs the stand-in claude" stand_in_ready
+
+window_blocks() { rexc window inspect "${1}" --json 2>/dev/null | jq -r '.layers[].blocks[].block_id'; }
+floating_block() { rexc window inspect "${1}" --json 2>/dev/null | jq -r '.layers[] | select(.kind == "floating") | .blocks[].block_id'; }
+has_floating() { [ -n "$(floating_block "${1}")" ]; }
+# new_block WINDOW BEFORE: a block of WINDOW not in the list BEFORE.
+new_block() { window_blocks "${1}" | grep -vxF -f <(printf '%s\n' "${2}") | head -1; }
+block_cwd() { rexc block call -b "${1}" process 2>/dev/null | jq -r '.foreground.cwd // empty'; }
+# rex_do NAME COMMAND BLOCK: runs agenc_run as the key would, in the caller
+# session with BLOCK focused. stderr goes to NAME.err in the work directory.
+rex_do() {
+    rexc do "${agenc_lua_filepath}" --action agenc_run "command=${2}" -s "${caller_id}" -b "${3}" \
+        >/dev/null 2>"${work_dirpath}/${1}.err"
+}
+
+# sideShell: a shell split beside the mission, in its agent directory.
+before="$(window_blocks "${window2}")"
+rex_do side_shell sideShell "${pane2}"
+check_eq "sideShell exits 0" "$?" "0"
+side_appeared() { [ -n "$(new_block "${window2}" "${before}")" ]; }
+wait_until 5 side_appeared
+side_block="$(new_block "${window2}" "${before}")"
+check "sideShell made a new block in the mission's window" text_has "${side_block}" '^block:'
+mission2_agent_dirpath="$(cd "_test-env/missions/${mission2_id}/agent" && pwd -P)"
+side_in_agent_dir() { [ "$(block_cwd "${side_block}")" = "${mission2_agent_dirpath}" ]; }
+wait_until 5 side_in_agent_dir
+check_eq_nonempty "the side shell's directory is the mission's agent directory" "$(block_cwd "${side_block}")" "${mission2_agent_dirpath}"
+rexc block close "${side_block}" >/dev/null 2>&1
+
+# draft: a split running agenc mission draft; the saved text is pasted into
+# the mission's block. The split runs through the login shell's environment,
+# whose PATH comes before the one agenc.lua passes, so its editor is the real
+# vim (no EDITOR reaches it). The text goes in with an ex command rather than
+# typed in insert mode, so the user's insert-mode plugins never run.
+before="$(window_blocks "${window2}")"
+rex_do draft draft "${pane2}"
+check_eq "draft exits 0" "$?" "0"
+wait_until 5 side_appeared
+draft_block="$(new_block "${window2}" "${before}")"
+check "draft made a new block in the mission's window" text_has "${draft_block}" '^block:'
+check_eq "the draft block's process is agenc" "$(block_proc_name "${draft_block}")" "agenc"
+editor_ready() { text_has "$(capture "${draft_block}")" "agenc-draft-${short2}-"; }
+wait_until 5 editor_ready
+check "the draft block opened the editor on this mission's draft file" editor_ready
+draft_text="agenc smoke draft ${short2}"
+check "the mission block lacks the draft text before saving" not text_has "$(capture "${pane2}")" "${draft_text}"
+rexc send-key -b "${draft_block}" escape >/dev/null
+sleep 0.3
+rexc send -b "${draft_block}" -- ":call setline(1, '${draft_text}')" >/dev/null
+rexc send-key -b "${draft_block}" enter >/dev/null
+sleep 0.3
+rexc send -b "${draft_block}" -- ":wq" >/dev/null
+rexc send-key -b "${draft_block}" enter >/dev/null
+draft_pasted() { text_has "$(capture "${pane2}")" "${draft_text}"; }
+wait_until 10 draft_pasted
+check "the draft text arrived in the mission's block" draft_pasted
+wait_until 10 not block_exists "${draft_block}"
+check "the draft block closed after the paste" not block_exists "${draft_block}"
+
+# Layers: a floating layer over the mission's window shows the picker or
+# prompt within 5 s, and escape closes it. Rename needs a session to rename;
+# the stand-in claude writes none, so the test gives it one.
+session2_id="$(uuidgen | tr 'A-Z' 'a-z')"
+sqlite3 "${db_filepath}" "INSERT INTO sessions (id, short_id, mission_id, created_at, updated_at) VALUES ('${session2_id}', '${session2_id:0:8}', '${mission2_id}', strftime('%Y-%m-%dT%H:%M:%SZ', 'now'), strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
+layer_step() {
+    local name="${1}" prompt="${2}" layer
+    rex_do "${name}" "${name}" "${pane2}"
+    check_eq "${name} exits 0" "$?" "0"
+    wait_until 5 has_floating "${window2}"
+    check "${name} opened a floating layer in the mission's window" has_floating "${window2}"
+    layer="$(floating_block "${window2}")"
+    layer_prompt() { text_has "$(capture "${layer}")" "${prompt}"; }
+    wait_until 5 layer_prompt
+    check "${name}'s layer shows '${prompt}' within 5 s" layer_prompt
+    rexc send-key -b "${layer}" escape >/dev/null
+    wait_until 5 not has_floating "${window2}"
+    check "escape closes ${name}'s layer" not has_floating "${window2}"
+    if has_floating "${window2}"; then rexc block close "${layer}" >/dev/null 2>&1; fi
+}
+layer_step showNotifications 'Notification Center >'
+layer_step switchMission 'Search missions:'
+layer_step renameSession 'New title'
+
+# detachMission: the mission's window leaves the caller session.
+rex_do detach detachMission "${pane2}"
+check_eq "detachMission exits 0" "$?" "0"
+wait_until 15 not window_in_session "${caller_id}" "${window2}"
+check "detachMission took the mission's window out of the caller" not window_in_session "${caller_id}" "${window2}"
+
+# From a block with no mission, a mission key fails and says why.
+rex_do no_mission sideShell "${caller_shell_block}"
+check_eq "sideShell from a plain shell exits 1" "$?" "1"
+check "its stderr says there is no mission" text_has "$(cat "${work_dirpath}/no_mission.err")" 'No AgenC mission in this pane'
+
+# ---------------------------------------------------------------------------
+# 7c. send-keys reaches the block as the right bytes
+# ---------------------------------------------------------------------------
+echo "--- 7c. send-keys ---"
+cr_lines() { capture "${pane2}" | grep -cxE '<0d> *'; }
+crs_before="$(cr_lines)"
+agenct mission send-keys "${short2}" C-m >/dev/null
+check_eq "send-keys C-m exits 0" "$?" "0"
+one_more_cr() { [ "$(cr_lines)" -eq $((crs_before + 1)) ]; }
+wait_until 5 one_more_cr
+check "C-m reached the block as one \\r" one_more_cr
+capture_before="$(capture "${pane2}")"
+agenct mission send-keys "${short2}" "C-'" >/dev/null 2>&1
+check_eq "send-keys C-' exits 1" "$?" "1"
+sleep 1
+check_eq "C-' sent nothing (the capture is unchanged)" "$(capture "${pane2}")" "${capture_before}"
+
+# ---------------------------------------------------------------------------
+# 7d. The palette falls back to an fzf layer when Rex cannot show its picker
+# ---------------------------------------------------------------------------
+echo "--- 7d. Palette fallback layer ---"
+# Run through `rex do`, rex.ui.pick answers "unsupported" because the CLI
+# client cannot show prompts; the palette action then opens `agenc rex palette`
+# in a layer. (Rex for iOS 1.0.2 shows the native picker instead.)
+# 7b's detachMission moved the mission's block to the pool, so the session is
+# wherever the block is now.
+palette_do() {
+    bounded 60 rex --autostart=false do "${agenc_lua_filepath}" --action agenc_palette -s "$(block_session "${pane2}")" -b "${pane2}" \
+        >/dev/null 2>"${work_dirpath}/palette_do.err"
+}
+# Probe: what does rex.ui.pick answer here? A prompt-capable app would take
+# the pick, and the fallback would never run.
+cat > "${work_dirpath}/pick-probe.lua" <<'LUA'
+rex.action{
+  name = "pick_probe",
+  title = "pick probe",
+  run = function(ctx, args)
+    local choice, why = rex.ui.pick{title = "probe", items = {{id = "a", title = "a"}}, timeout = 3}
+    error("PICKWHY=" .. tostring(why or "answered"), 0)
+  end,
+}
+LUA
+bounded 30 rex --autostart=false do "${work_dirpath}/pick-probe.lua" --action pick_probe -s "$(block_session "${pane2}")" -b "${pane2}" \
+    >/dev/null 2>"${work_dirpath}/pick_probe.err"
+pick_why="$(sed -n 's/.*PICKWHY=\([a-z_]*\).*/\1/p' "${work_dirpath}/pick_probe.err" | head -1)"
+check_ne "the rex.ui.pick probe ran and answered a reason" "${pick_why}" ""
+if [ "${pick_why}" != "unsupported" ] && [ "${pick_why}" != "no_client" ]; then
+    echo "SKIP: 7d: rex.ui.pick answered '${pick_why}', so a connected Rex app can show prompts and takes the pick before the fallback"
+    pick_fallback_applies=0
+else
+    pick_fallback_applies=1
+fi
+if [ "${pick_fallback_applies}" -eq 1 ]; then
+before="$(window_blocks "${window2}")"
+palette_do
+palette_status="$?"
+check_eq "agenc_palette exits 0" "${palette_status}" "0"
+[ "${palette_status}" -eq 0 ] || echo "INFO: palette_do stderr: $(cat "${work_dirpath}/palette_do.err")"
+wait_until 10 has_floating "${window2}"
+check "agenc_palette opened a floating layer in the mission's window" has_floating "${window2}"
+palette_layer="$(floating_block "${window2}")"
+palette_shows() { text_has "$(capture "${palette_layer}")" 'Side Shell'; }
+wait_until 10 palette_shows
+check "the layer lists the palette (Side Shell)" palette_shows
+check "the layer's key column has no tmux 'prefix'" not text_has "$(capture "${palette_layer}")" 'prefix'
+echo "INFO: palette layer capture:"; capture "${palette_layer}" | head -12 | sed 's/^/INFO:   /'
+# Where the layer's process runs: its HOME and whether stdin is a terminal.
+layer_pid="$(block_pid "${palette_layer}")"
+echo "INFO: layer process pid=${layer_pid} tty='$(ps -o tty= -p "${layer_pid}" 2>/dev/null | tr -d ' ')'"
+echo "INFO: layer HOME='$(ps eww -o command= -p "${layer_pid}" 2>/dev/null | tr ' ' '\n' | sed -n 's/^HOME=//p' | head -1)'"
+rexc send -b "${palette_layer}" -- "Side Shell" >/dev/null
+sleep 0.5
+rexc send-key -b "${palette_layer}" enter >/dev/null
+wait_until 10 not has_floating "${window2}"
+check "choosing Side Shell closes the layer" not has_floating "${window2}"
+side_appeared() { [ -n "$(new_block "${window2}" "${before}")" ]; }
+wait_until 10 side_appeared
+side_block="$(new_block "${window2}" "${before}")"
+check "choosing Side Shell made a split in the mission's window" text_has "${side_block}" '^block:'
+wait_until 10 side_in_agent_dir
+check_eq_nonempty "the split's directory is the mission's agent directory (the caller's block reached dispatch)" "$(block_cwd "${side_block}")" "${mission2_agent_dirpath}"
+rexc block close "${side_block}" >/dev/null 2>&1
+if has_floating "${window2}"; then rexc block close "$(floating_block "${window2}")" >/dev/null 2>&1; fi
+
+# Escape closes the layer and dispatches nothing.
+before="$(window_blocks "${window2}")"
+palette_do
+check_eq "agenc_palette exits 0 the second time" "$?" "0"
+wait_until 10 has_floating "${window2}"
+palette_layer="$(floating_block "${window2}")"
+wait_until 10 palette_shows
+check "the second layer opened" has_floating "${window2}"
+check "the second layer lists Side Shell" palette_shows
+rexc send-key -b "${palette_layer}" escape >/dev/null
+wait_until 10 not has_floating "${window2}"
+check "escape closes the palette layer" not has_floating "${window2}"
+sleep 1
+check_eq "escape added no block" "$(window_blocks "${window2}")" "${before}"
+if has_floating "${window2}"; then rexc block close "$(floating_block "${window2}")" >/dev/null 2>&1; fi
+fi
+
+report_timeouts "${timeouts_filepath}"
 echo ""
 echo "rex-smoke: ${passed} passed, ${failed} failed"
 [ "${failed}" -eq 0 ]

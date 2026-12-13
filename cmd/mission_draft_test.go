@@ -48,3 +48,25 @@ func TestBuildPasteBufferArgs_DoesNotSuppressNewlineRewriting(t *testing.T) {
 		t.Fatalf("unexpected -r in %q; see buildPasteBufferArgs for why it is deliberately absent", args)
 	}
 }
+
+// A Rex block ID reaches the server's paste endpoint; a bare tmux pane number keeps the tmux
+// calls, with the paste-buffer argv unchanged.
+func TestDraftUsesTmuxForTmuxPane(t *testing.T) {
+	d := planDraftDelivery("42")
+	if d.viaServerPaste {
+		t.Fatalf("a tmux pane must not use the server paste endpoint: %+v", d)
+	}
+	if d.tmuxTarget != "%42" {
+		t.Fatalf("tmux target = %q, want %%42", d.tmuxTarget)
+	}
+	if got, want := buildPasteBufferArgs(d.tmuxTarget), []string{"paste-buffer", "-p", "-t", "%42"}; !slices.Equal(got, want) {
+		t.Fatalf("tmux paste argv = %q, want %q", got, want)
+	}
+}
+
+func TestDraftUsesServerPasteForRexBlock(t *testing.T) {
+	d := planDraftDelivery("block:01a26d60-1923-7952-9ee8-bdaa0889a8c8")
+	if !d.viaServerPaste {
+		t.Fatalf("a Rex block must paste through the server: %+v", d)
+	}
+}

@@ -234,6 +234,34 @@ The emoji shows in the Rex Mac and iPhone apps. Under tmux, tab names carry no s
 
 **Stash under Rex.** `agenc stash push` and `agenc stash pop` work under Rex and put each tab back in the Rex session it came from. A stash made under tmux and popped under Rex recreates those session names as Rex sessions.
 
+**Keybindings and the palette under Rex.** Rex does not read tmux keybindings, so AgenC installs its own into Rex's config. The user does this once:
+
+1. Set the backend: `agenc config set terminalBackend rex`, then `agenc server stop` (see above).
+2. Run `agenc rex inject`. It writes `agenc.lua` next to Rex's `init.lua` (`$REX_CONFIG`, else `$XDG_CONFIG_HOME/rex/init.lua`, else `~/.config/rex/init.lua`) and appends one marked `require("agenc")` block to `init.lua`. It then checks the config with `rex config check` and reloads Rex.
+3. After upgrading AgenC, run `agenc rex inject` again: it re-pins the `agenc` binary that Rex executes. Changing the palette key or a palette command with `agenc config` regenerates the bindings by itself once inject has been run.
+4. To remove it, run `agenc rex uninject`. It deletes `agenc.lua` and the marked block, and `init.lua` itself only if inject created it. Run it too when switching `terminalBackend` back to tmux: the keys stay bound in Rex and take Ctrl+Y and the others away from tmux running inside Rex. `agenc rex inject` refuses unless `terminalBackend` is `rex`.
+
+The default keys, the same as under tmux but written the Rex way:
+
+| Key | Command |
+|-----|---------|
+| `ctrl+y` | Command palette |
+| `ctrl+n` | Notification Center |
+| `ctrl+m` | Attach Mission |
+| `ctrl+i` | Detach Mission |
+| `ctrl+p` | Side Shell |
+| `ctrl+'` | Side Draft |
+| `ctrl+.` | Rename Session |
+
+Only `-n` (no prefix) keybindings are installed; a command bound through a tmux key table is not. The builtins Side Shell and Side Draft run natively under Rex. Custom and overridden palette commands whose command text mentions tmux are hidden under Rex, and `exitTmux` has no Rex form; the other custom commands run through `sh -c`. On the iPhone, open Rex's command palette and choose "AgenC: Command Palette" to reach the same AgenC palette. When Rex cannot show its own picker, the palette opens as a floating searchable list that Esc closes.
+
+`agenc mission send-keys` takes the same tmux key names under either backend. Under Rex each name is translated, and a name Rex cannot send (for example `C-'`, `C-.`, `S-a` or `F13`) is refused before anything is sent.
+
+**Not working yet under Rex.** Do not promise these:
+
+- Rex's own program-status signal (OSC 7501) is not used. Mission status shows only as the tab-name emoji above.
+- Side Draft opens its split and takes focus; tmux opened it without taking focus. The finished draft is pasted into the mission's block.
+
 Trusting MCP Servers
 --------------------
 

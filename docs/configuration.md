@@ -37,6 +37,8 @@ repoConfig:
 #     enabled: true               # Defaults to true if omitted
 
 # Palette commands — customize the tmux command palette and keybindings
+# (under terminalBackend: rex the same -n keys are installed with `agenc rex inject`
+# and removed with `agenc rex uninject`; table bindings are not installed)
 paletteCommands:
   # Override a builtin's keybinding
   showNotifications:
@@ -67,6 +69,7 @@ paletteCommands:
 # The value is inserted verbatim after "bind-key" in the tmux config.
 # paletteTmuxKeybinding: "-T agenc p"    # still in agenc table, different key
 # paletteTmuxKeybinding: "C-k"           # bind directly on prefix
+# Under Rex only -n keys are installed (agenc rex inject).
 
 # Max words in auto-generated session titles (default: 15; range: 3-50).
 # Lower bound stays at 3; this configures only the upper bound.

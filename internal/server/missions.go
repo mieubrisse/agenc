@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
 	"github.com/odyssey/agenc/internal/mission"
+	"github.com/odyssey/agenc/internal/terminal"
 )
 
 // MissionResponse is the JSON representation of a mission returned by the API.
@@ -336,6 +337,16 @@ func (s *Server) handleListMissions(w http.ResponseWriter, r *http.Request) erro
 		return newHTTPError(http.StatusInternalServerError, err.Error())
 	}
 
+	// shown_with_pane narrows to the missions the caller's session shows. The
+	// caller sends only its block ID; the backend names the session.
+	if shownWithPane := r.URL.Query().Get("shown_with_pane"); shownWithPane != "" {
+		session, err := s.resolveRequiredCallerSession("", shownWithPane)
+		if err != nil {
+			return err
+		}
+		missions = s.missionsShownInSession(missions, session)
+	}
+
 	for _, m := range missions {
 		s.enrichMissionWithSessionTitle(m)
 	}
@@ -356,6 +367,24 @@ func (s *Server) handleListMissions(w http.ResponseWriter, r *http.Request) erro
 
 	writeJSON(w, http.StatusOK, responses)
 	return nil
+}
+
+// missionsShownInSession keeps the missions whose pane the given session shows.
+func (s *Server) missionsShownInSession(missions []*database.Mission, session string) []*database.Mission {
+	paneSessions := s.linkedPaneSessions()
+	var kept []*database.Mission
+	for _, m := range missions {
+		if m.TmuxPane == nil {
+			continue
+		}
+		for _, name := range paneSessions[*m.TmuxPane] {
+			if name == session {
+				kept = append(kept, m)
+				break
+			}
+		}
+	}
+	return kept
 }
 
 // handleGetMission handles GET /missions/{id}.
@@ -1381,6 +1410,46 @@ type SendKeysRequest struct {
 	Keys []string `json:"keys"`
 }
 
+// runningMissionPane resolves id to a live mission's pane for an action on it
+// (action completes "cannot <action> archived mission"), returning the pane ID
+// and the mission's short ID. Failures are HTTP errors: 404 for an unknown
+// mission, 400 for an archived or not-running one, 500 for a stale pane.
+func (s *Server) runningMissionPane(id, action string) (paneID, shortID string, err error) {
+	resolvedID, err := s.db.ResolveMissionID(id)
+	if err != nil {
+		return "", "", newHTTPError(http.StatusNotFound, "mission not found: "+id)
+	}
+
+	missionRecord, err := s.db.GetMission(resolvedID)
+	if err != nil {
+		return "", "", newHTTPError(http.StatusInternalServerError, err.Error())
+	}
+	if missionRecord == nil {
+		return "", "", newHTTPError(http.StatusNotFound, "mission not found: "+id)
+	}
+
+	shortID = database.ShortID(resolvedID)
+
+	if missionRecord.Status == "archived" {
+		return "", "", newHTTPErrorf(http.StatusBadRequest,
+			"cannot %s archived mission %s — unarchive it with: agenc mission unarchive %s",
+			action, shortID, shortID)
+	}
+	if missionRecord.TmuxPane == nil || *missionRecord.TmuxPane == "" {
+		return "", "", newHTTPErrorf(http.StatusBadRequest,
+			"mission %s is not running — start it with: agenc mission attach %s",
+			shortID, shortID)
+	}
+
+	paneID = *missionRecord.TmuxPane
+	if !s.terminal.PaneExists(paneID) {
+		return "", "", newHTTPErrorf(http.StatusInternalServerError,
+			"mission %s has a stale pane reference — try: agenc mission reload %s",
+			shortID, shortID)
+	}
+	return paneID, shortID, nil
+}
+
 // handleSendKeys handles POST /missions/{id}/send-keys.
 // Sends keystrokes to a running mission's tmux pane via tmux send-keys.
 func (s *Server) handleSendKeys(w http.ResponseWriter, r *http.Request) error {
@@ -1394,44 +1463,68 @@ func (s *Server) handleSendKeys(w http.ResponseWriter, r *http.Request) error {
 		return newHTTPError(http.StatusBadRequest, "keys is required and must not be empty")
 	}
 
-	resolvedID, err := s.db.ResolveMissionID(id)
+	paneID, shortID, err := s.runningMissionPane(id, "send keys to")
 	if err != nil {
-		return newHTTPError(http.StatusNotFound, "mission not found: "+id)
-	}
-
-	missionRecord, err := s.db.GetMission(resolvedID)
-	if err != nil {
-		return newHTTPError(http.StatusInternalServerError, err.Error())
-	}
-	if missionRecord == nil {
-		return newHTTPError(http.StatusNotFound, "mission not found: "+id)
-	}
-
-	shortID := database.ShortID(resolvedID)
-
-	if missionRecord.Status == "archived" {
-		return newHTTPErrorf(http.StatusBadRequest,
-			"cannot send keys to archived mission %s — unarchive it with: agenc mission unarchive %s",
-			shortID, shortID)
-	}
-	if missionRecord.TmuxPane == nil || *missionRecord.TmuxPane == "" {
-		return newHTTPErrorf(http.StatusBadRequest,
-			"mission %s is not running — start it with: agenc mission attach %s",
-			shortID, shortID)
-	}
-
-	paneID := *missionRecord.TmuxPane
-	if !s.terminal.PaneExists(paneID) {
-		return newHTTPErrorf(http.StatusInternalServerError,
-			"mission %s has a stale pane reference — try: agenc mission reload %s",
-			shortID, shortID)
+		return err
 	}
 
 	if err := s.terminal.SendKeys(paneID, req.Keys); err != nil {
+		if errors.Is(err, terminal.ErrUnsupportedKey) {
+			return newHTTPErrorf(http.StatusBadRequest, "%s", err.Error())
+		}
 		return newHTTPErrorf(http.StatusInternalServerError, "%s", err.Error())
 	}
 
 	s.logger.Printf("Sent %d key(s) to mission %s (pane %s)", len(req.Keys), shortID, paneID)
+	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+	return nil
+}
+
+// maxPasteBodyBytes caps a paste request body. A draft is text a person typed
+// in an editor; 1 MiB is far beyond any real one (a long essay is ~10 KiB) and
+// small enough that a runaway or hostile client cannot make the server buffer
+// and hand rex an unbounded payload. JSON escaping can inflate text up to 6x, so
+// the cap bounds the body, and the text within it is smaller still.
+const maxPasteBodyBytes = 1 << 20
+
+// PasteRequest is the JSON body for POST /missions/{id}/paste.
+type PasteRequest struct {
+	Text string `json:"text"`
+}
+
+// handlePaste handles POST /missions/{id}/paste.
+// Pastes text into a running mission's pane through the backend's Paster. It
+// answers 501 when the backend has none (tmux pastes through the CLI).
+func (s *Server) handlePaste(w http.ResponseWriter, r *http.Request) error {
+	id := r.PathValue("id")
+
+	paster, ok := s.terminal.(terminal.Paster)
+	if !ok {
+		return newHTTPErrorf(http.StatusNotImplemented, "the %s terminal backend does not support paste", s.terminal.Name())
+	}
+
+	var req PasteRequest
+	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxPasteBodyBytes)).Decode(&req); err != nil {
+		var tooBig *http.MaxBytesError
+		if errors.As(err, &tooBig) {
+			return newHTTPErrorf(http.StatusRequestEntityTooLarge, "paste body exceeds %d bytes", maxPasteBodyBytes)
+		}
+		return newHTTPError(http.StatusBadRequest, "invalid request body: "+err.Error())
+	}
+	if req.Text == "" {
+		return newHTTPError(http.StatusBadRequest, "text is required and must not be empty")
+	}
+
+	paneID, shortID, err := s.runningMissionPane(id, "paste into")
+	if err != nil {
+		return err
+	}
+
+	if err := paster.Paste(paneID, req.Text); err != nil {
+		return newHTTPErrorf(http.StatusInternalServerError, "%s", err.Error())
+	}
+
+	s.logger.Printf("Pasted %d byte(s) into mission %s (pane %s)", len(req.Text), shortID, paneID)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
 	return nil
 }

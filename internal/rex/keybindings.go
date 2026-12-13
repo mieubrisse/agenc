@@ -1,0 +1,327 @@
+package rex
+
+import (
+	"fmt"
+	"regexp"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/odyssey/agenc/internal/config"
+)
+
+// validRexKeyPattern is the whole set of binding keys AgenC will write into
+// agenc.lua. It is deliberately narrow: lowercase, modifiers spelled out, and
+// only punctuation Rex was seen to accept. It is the second gate after
+// luaString, so a key that somehow escaped translation still cannot carry
+// Lua syntax.
+var validRexKeyPattern = regexp.MustCompile(`^((ctrl|alt|shift)\+)*([a-z0-9]|f([1-9]|1[0-2])|enter|escape|tab|space|backspace|delete|insert|home|end|pageup|pagedown|up|down|left|right|['.,;/\\\[\]=` + "`" + `-])$`)
+
+func validRexKey(k string) bool {
+	return validRexKeyPattern.MatchString(k)
+}
+
+// bareKeyRefusals names why bare enter and tab are never bound. They are
+// special because tmux's C-m and C-i are the same keys as Enter and Tab: a
+// tmux binding written as either reaches Rex looking like an ordinary key, and
+// binding it would take Enter from every prompt or Tab from every shell's
+// completion. BindingKey keeps C-m and C-i literal (ctrl+m, ctrl+i), which Rex
+// holds apart from enter and tab, so only a binding that names the bare key
+// is refused.
+var bareKeyRefusals = map[string]string{
+	"enter": "would stop prompts being submitted",
+	"tab":   "would swallow completion",
+}
+
+// bindableRexKey is validRexKey minus bare enter and tab; see bareKeyRefusals.
+func bindableRexKey(k string) bool {
+	_, refused := bareKeyRefusals[k]
+	return validRexKey(k) && !refused
+}
+
+const tableBindingsUnsupported = "table bindings are not installed under Rex"
+
+// BindingKey translates a tmux bind-key argument string to a Rex binding key.
+// Only root-table bindings ("-n KEY") are accepted. Unlike translateSendKey,
+// the translation is literal: C-m stays ctrl+m, because Rex keeps ctrl+m and
+// enter apart and binding enter would swallow every submitted prompt.
+func BindingKey(tmuxBindArgs string) (string, error) {
+	fields := strings.Fields(tmuxBindArgs)
+	if len(fields) > 0 && (fields[0] == "-T" || !strings.HasPrefix(fields[0], "-")) {
+		return "", fmt.Errorf("%q: %s; only -n KEY bindings are", tmuxBindArgs, tableBindingsUnsupported)
+	}
+	if len(fields) != 2 || fields[0] != "-n" {
+		return "", fmt.Errorf("%q: expected -n KEY", tmuxBindArgs)
+	}
+	tmuxKey := fields[1]
+
+	key, ok := literalRexKey(tmuxKey)
+	if !ok || !validRexKey(key) {
+		return "", fmt.Errorf("tmux key %q has no Rex binding equivalent", tmuxKey)
+	}
+	if reason, refused := bareKeyRefusals[key]; refused {
+		return "", fmt.Errorf("tmux key %q binds bare %s, which %s; choose a key with a modifier", tmuxKey, key, reason)
+	}
+	return key, nil
+}
+
+// literalRexKey maps tmux modifiers literally (C- ctrl, M- alt, S- shift),
+// named keys through namedKeys, and a single character as itself, lowercased.
+// An uppercase letter without ctrl gains shift, because tmux M-A means
+// Meta+Shift+a; under ctrl tmux treats the case as the same key.
+func literalRexKey(tmuxKey string) (string, bool) {
+	ctrl, alt, shift, rest := splitModifiers(tmuxKey)
+
+	var base string
+	if k, ok := namedKeys[strings.ToLower(rest)]; ok {
+		base = k
+	} else if utf8.RuneCountInString(rest) == 1 {
+		base = rest
+		if rest >= "A" && rest <= "Z" {
+			base = strings.ToLower(rest)
+			if !ctrl {
+				shift = true
+			}
+		}
+	} else {
+		return "", false
+	}
+
+	var parts []string
+	if ctrl {
+		parts = append(parts, "ctrl")
+	}
+	if alt {
+		parts = append(parts, "alt")
+	}
+	if shift && !strings.HasPrefix(base, "shift+") {
+		parts = append(parts, "shift")
+	}
+	return strings.Join(append(parts, base), "+"), true
+}
+
+// luaString returns s as a double-quoted Lua string literal made only of
+// printable ASCII. Printable bytes other than `"` and `\` are copied; those two
+// are backslash-escaped; every other byte (controls, NUL, DEL, and each byte
+// of UTF-8 or invalid UTF-8) becomes \ddd with exactly three digits, so a
+// following digit can never extend the escape. No long brackets are ever
+// emitted, so "]]" in the input is inert. This is the only way any value
+// reaches agenc.lua.
+func luaString(s string) string {
+	var sb strings.Builder
+	sb.Grow(len(s) + 2)
+	sb.WriteByte('"')
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case c == '"' || c == '\\':
+			sb.WriteByte('\\')
+			sb.WriteByte(c)
+		case c >= 0x20 && c <= 0x7e:
+			sb.WriteByte(c)
+		default:
+			fmt.Fprintf(&sb, "\\%03d", c)
+		}
+	}
+	sb.WriteByte('"')
+	return sb.String()
+}
+
+// LuaBinding is one key in agenc.lua. An empty Command binds the palette.
+type LuaBinding struct {
+	RexKey  string
+	Command string
+}
+
+// LuaParams are the constants written into agenc.lua.
+type LuaParams struct {
+	AgencPath    string
+	PATH         string
+	AgencDirpath string
+	// TestEnv carries AGENC_TEST_ENV into the actions' environment, so a
+	// command dispatched from Rex in the test environment runs with the
+	// test-env guard.
+	TestEnv  bool
+	Bindings []LuaBinding
+}
+
+// agencLuaPrelude is the fixed body of agenc.lua after the constants. It holds
+// no generated text. Every value known only at run time (block, session, the
+// chosen command) travels as an argv element of rex.exec; the source never
+// concatenates strings, and ctx is read only in argv's table constructor.
+const agencLuaPrelude = `
+-- argv builds a fixed argument vector: agenc rex SUB, the caller's block and
+-- session when Rex supplies them, then -- and the entries of args.
+local function argv(ctx, sub, args)
+  local a = {agenc, "rex", sub}
+  local caller = {{"--block", ctx.block_id}, {"--session", ctx.session_id}}
+  for _, flag in ipairs(caller) do
+    if flag[2] ~= nil and flag[2] ~= "" then
+      a[#a + 1] = flag[1]
+      a[#a + 1] = flag[2]
+    end
+  end
+  a[#a + 1] = "--"
+  for _, v in ipairs(args or {}) do
+    a[#a + 1] = v
+  end
+  return a
+end
+
+local function trimmed(s)
+  return (string.gsub(tostring(s or ""), "^%s*(.-)%s*$", "%1"))
+end
+
+-- run executes argv and raises its trimmed stderr when it fails, so Rex shows
+-- the reason to whoever pressed the key.
+local function run(a, timeout)
+  local r, err = rex.exec(a, {env = env, timeout = timeout})
+  if r == nil then
+    error(trimmed(err), 0)
+  end
+  if not r.ok then
+    local msg = trimmed(r.stderr)
+    if msg == "" then
+      msg = "agenc failed"
+    end
+    error(msg, 0)
+  end
+  return r
+end
+
+local function dispatch(ctx, command)
+  run(argv(ctx, "dispatch", {command}), 25)
+end
+
+local function palette(ctx)
+  local r = run(argv(ctx, "palette-items"), 10)
+  local data, err = rex.json.decode(r.stdout)
+  if data == nil then
+    error(trimmed(err), 0)
+  end
+  -- rex.ui.pick returns the chosen item's id, or nil, a reason and, for
+  -- "failed" only, a detail. A cancel is the person's own choice and stays
+  -- silent; unsupported and no_client fall back to an fzf layer; any other
+  -- reason (timeout, busy, failed) is raised so whoever pressed the key sees
+  -- why nothing happened.
+  local choice, why, detail = rex.ui.pick{title = data.title or "AgenC", placeholder = "Search AgenC commands", items = data.items or {}}
+  if choice == nil then
+    if why == "cancelled" then
+      return
+    end
+    -- The shipped Rex apps cannot show prompts yet. Open an fzf picker in a
+    -- floating layer instead; every other reason is still raised below.
+    if why == "unsupported" or why == "no_client" then
+      run(argv(ctx, "palette"), 10)
+      return
+    end
+    local msg = {"AgenC palette got no answer: ", tostring(why)}
+    if detail ~= nil then
+      msg[#msg + 1] = ": "
+      msg[#msg + 1] = tostring(detail)
+    end
+    error(table.concat(msg), 0)
+  end
+  -- Items are single-choice with no allow_other, so the answer is an id
+  -- string; anything else must not reach dispatch as a command name.
+  if type(choice) ~= "string" then
+    error("AgenC palette returned an unexpected answer", 0)
+  end
+  dispatch(ctx, choice)
+end
+
+rex.action{
+  name = "agenc_palette",
+  title = "AgenC: Command Palette",
+  run = function(ctx, args)
+    palette(ctx)
+  end,
+}
+
+rex.action{
+  name = "agenc_run",
+  title = "AgenC: Run Command",
+  args = {command = "string?"},
+  run = function(ctx, args)
+    local command = args and args.command
+    if command == nil or command == "" then
+      palette(ctx)
+      return
+    end
+    dispatch(ctx, command)
+  end,
+}
+`
+
+// GenerateAgencLua returns the content of agenc.lua. The output depends only
+// on p, so the same input gives byte-identical output. Every constant goes
+// through luaString; a binding whose key is not bindable is dropped.
+func GenerateAgencLua(p LuaParams) string {
+	var sb strings.Builder
+	sb.WriteString("-- AgenC keybindings for Rex\n")
+	sb.WriteString("-- Generated by: agenc rex inject. Do not edit; re-run agenc rex inject after upgrading AgenC.\n")
+	sb.WriteString("\n")
+	fmt.Fprintf(&sb, "local agenc = %s\n", luaString(p.AgencPath))
+	fmt.Fprintf(&sb, "local env = {PATH = %s", luaString(p.PATH))
+	if p.AgencDirpath != "" {
+		fmt.Fprintf(&sb, ", AGENC_DIRPATH = %s", luaString(p.AgencDirpath))
+	}
+	if p.TestEnv {
+		fmt.Fprintf(&sb, ", %s = %s", config.TestEnvVar, luaString("1"))
+	}
+	sb.WriteString("}\n")
+	sb.WriteString(agencLuaPrelude)
+	sb.WriteString("\n")
+	for _, b := range p.Bindings {
+		// Second gate: BuildLuaBindings already refuses these keys with a
+		// reason the user sees. This silent drop exists for bindings that
+		// reach the generator any other way, so no key outside the
+		// validRexKey grammar (or a bare enter or tab) is ever written into
+		// agenc.lua, whatever the caller did.
+		if !bindableRexKey(b.RexKey) {
+			continue
+		}
+		if b.Command == "" {
+			fmt.Fprintf(&sb, "rex.bind(%s, \"agenc_palette\")\n", luaString(b.RexKey))
+		} else {
+			fmt.Fprintf(&sb, "rex.bind(%s, \"agenc_run\", {command = %s})\n", luaString(b.RexKey), luaString(b.Command))
+		}
+	}
+	return sb.String()
+}
+
+// BuildLuaBindings turns the palette key and resolved palette commands into
+// bindings, palette first. Commands without a key are ignored. A command Rex
+// cannot run, a key with no Rex equivalent, and a key already bound are
+// skipped; each skip reads "NAME (KEY): reason". A nil rexSupported treats
+// every command as supported.
+func BuildLuaBindings(paletteKey string, resolved []config.ResolvedPaletteCommand, rexSupported func(config.ResolvedPaletteCommand) bool) (bindings []LuaBinding, skipped []string) {
+	boundTo := map[string]string{}
+	add := func(name, tmuxKey, command string) {
+		key, err := BindingKey(tmuxKey)
+		if err != nil {
+			skipped = append(skipped, fmt.Sprintf("%s (%q): %v", name, tmuxKey, err))
+			return
+		}
+		if owner, ok := boundTo[key]; ok {
+			skipped = append(skipped, fmt.Sprintf("%s (%q): %s is already bound to %s", name, tmuxKey, key, owner))
+			return
+		}
+		boundTo[key] = name
+		bindings = append(bindings, LuaBinding{RexKey: key, Command: command})
+	}
+
+	if paletteKey != "" {
+		add("palette", paletteKey, "")
+	}
+	for _, cmd := range resolved {
+		if cmd.TmuxKeybinding == "" {
+			continue
+		}
+		if rexSupported != nil && !rexSupported(cmd) {
+			skipped = append(skipped, fmt.Sprintf("%s (%q): not supported under Rex", cmd.Name, cmd.TmuxKeybinding))
+			continue
+		}
+		add(cmd.Name, cmd.TmuxKeybinding, cmd.Name)
+	}
+	return bindings, skipped
+}

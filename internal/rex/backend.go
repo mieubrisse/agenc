@@ -5,6 +5,7 @@
 package rex
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"os/exec"
@@ -28,6 +29,9 @@ type Backend struct {
 	// rex's stderr. Tests replace it.
 	run func(args ...string) ([]byte, error)
 
+	// runStdin is run with data on rex's stdin. Tests replace it.
+	runStdin func(stdin []byte, args ...string) ([]byte, error)
+
 	// ensureMu serialises EnsureSession's check-then-create, which concurrent
 	// mission restores reach through CreatePoolWindow and EnsurePool.
 	ensureMu sync.Mutex
@@ -40,6 +44,11 @@ func NewBackend(poolSessionName string, logger interface{ Printf(string, ...any)
 		logger:          logger,
 		run: func(args ...string) ([]byte, error) {
 			return outputWithStderr(exec.Command("rex", args...))
+		},
+		runStdin: func(stdin []byte, args ...string) ([]byte, error) {
+			cmd := exec.Command("rex", args...)
+			cmd.Stdin = bytes.NewReader(stdin)
+			return outputWithStderr(cmd)
 		},
 	}
 }
@@ -555,8 +564,19 @@ func (b *Backend) KillOtherPanesInWindow(keepPaneID string) {
 }
 
 // SendKeys translates tmux key names and sends them in order. Consecutive
-// named keys share one send-key call; literal text goes to send on its own.
+// named keys share one send-key call; text goes to send on its own. A key Rex
+// cannot send fails the whole call before anything is sent (the error wraps
+// terminal.ErrUnsupportedKey).
 func (b *Backend) SendKeys(paneID string, keys []string) error {
+	// Translate everything first so a refused key sends nothing.
+	items := make([]sendItem, len(keys))
+	for i, name := range keys {
+		it, err := translateSendKey(name)
+		if err != nil {
+			return err
+		}
+		items[i] = it
+	}
 	var batch []string
 	flush := func() error {
 		if len(batch) == 0 {
@@ -569,22 +589,73 @@ func (b *Backend) SendKeys(paneID string, keys []string) error {
 		}
 		return nil
 	}
-	for _, key := range keys {
-		name, literal := translateKey(key)
-		if !literal {
-			batch = append(batch, name)
+	for _, it := range items {
+		if it.key != "" {
+			batch = append(batch, it.key)
 			continue
 		}
 		if err := flush(); err != nil {
 			return err
 		}
 		// "--" keeps text that begins with a dash from being read as a flag.
-		if _, err := b.rex("send", "-b", paneID, "--", name); err != nil {
+		if _, err := b.rex("send", "-b", paneID, "--", it.text); err != nil {
 			return stacktrace.Propagate(err, "failed to send text to Rex block '%v'", paneID)
 		}
 	}
 	return flush()
 }
+
+// IsBlockID reports whether paneID is a Rex block ID ("block:<uuid>") rather
+// than a tmux pane number. Callers that must pick a backend's behaviour from a
+// stored pane ID use it.
+func IsBlockID(paneID string) bool { return strings.HasPrefix(paneID, "block:") }
+
+// Paste pastes text into the block as one bracketed paste, through the control
+// API's block.event with a paste event. Rex wraps the text in the bracketed
+// paste markers itself when the program in the block has asked for them (mode
+// 2004; measured: ESC[200~ ... ESC[201~ reached a program that had enabled it,
+// newlines intact). Rex is also observed to turn ESC and NUL in the text into
+// spaces (observed live in review on 2026-12-13). Paste does not rely on that:
+// it removes the two markers itself, repeatedly, until none remains, so text
+// that joins into a marker once another is cut out cannot survive either. The
+// text travels as JSON on stdin, never in argv or a shell string, so quotes,
+// newlines and a leading dash are inert.
+func (b *Backend) Paste(paneID, text string) error {
+	if !IsBlockID(paneID) {
+		return fmt.Errorf("%q is not a Rex block ID", paneID)
+	}
+	for {
+		stripped := bracketedPasteMarkers.Replace(text)
+		if stripped == text {
+			break
+		}
+		text = stripped // each pass removes at least 6 bytes, so this ends
+	}
+	type payload struct {
+		Text string `json:"text"`
+	}
+	type event struct {
+		Type    string  `json:"type"`
+		Payload payload `json:"payload"`
+	}
+	body, err := json.Marshal(struct {
+		BlockID string `json:"block_id"`
+		Event   event  `json:"event"`
+	}{paneID, event{"paste", payload{text}}})
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to encode paste event")
+	}
+	args := []string{"--autostart=false", "api", "call", "-s", paneID, "block.event", "-"}
+	if _, err := b.runStdin(body, args...); err != nil {
+		return stacktrace.Propagate(err, "failed to paste into Rex block '%v'", paneID)
+	}
+	return nil
+}
+
+// bracketedPasteMarkers removes the start and end markers of a bracketed paste.
+var bracketedPasteMarkers = strings.NewReplacer("\x1b[200~", "", "\x1b[201~", "")
+
+var _ terminal.Paster = (*Backend)(nil)
 
 // compile-time check that Backend implements terminal.Backend.
 var _ terminal.Backend = (*Backend)(nil)

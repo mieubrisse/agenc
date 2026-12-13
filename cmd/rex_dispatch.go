@@ -1,0 +1,371 @@
+package cmd
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"syscall"
+
+	"github.com/mieubrisse/stacktrace"
+	"github.com/spf13/cobra"
+
+	"github.com/odyssey/agenc/internal/config"
+	"github.com/odyssey/agenc/internal/rex"
+)
+
+var rexDispatchCmd = &cobra.Command{
+	Use:    dispatchCmdStr + " -- <command-name>",
+	Short:  "Run one AgenC palette command under Rex",
+	Hidden: true,
+	Long: `Runs the palette command named by the argument, the Rex counterpart of the
+tmux palette handing a command to run-shell.
+
+The calling mission is resolved from --block through the server. A
+mission-scoped command with no mission behind --block exits 3 and prints
+"No AgenC mission in this pane". An unknown name, or a command that cannot
+run under Rex, exits 1.
+
+Builtins run their Rex plan: a program started in the background, a floating
+layer, a split of the calling block, or a new tab in --session. A custom
+command, or a builtin you overrode, runs as "sh -c COMMAND", as run-shell ran
+it. Output from background commands is appended to the palette log.
+
+This command is called by the agenc.lua that "agenc rex inject" writes; it is
+not meant to be run by hand.`,
+	Args: cobra.ExactArgs(1),
+	RunE: runRexDispatch,
+}
+
+var (
+	rexDispatchBlock   string
+	rexDispatchSession string
+)
+
+func init() {
+	rexDispatchCmd.Flags().StringVar(&rexDispatchBlock, rexBlockFlagName, "", "the calling Rex block (block:<uuid>)")
+	rexDispatchCmd.Flags().StringVar(&rexDispatchSession, rexSessionFlagName, "", "the calling Rex session, for commands that open a tab")
+	rexCmd.AddCommand(rexDispatchCmd)
+}
+
+// errRexNoMission is what a mission key pressed outside a mission reports. Rex
+// shows the action's stderr to whoever pressed the key.
+// It is a sentence for a person, printed as is, so it is capitalised.
+var errRexNoMission = errors.New("No AgenC mission in this pane") //nolint:staticcheck // ST1005: user-facing message, shown verbatim
+
+// errRexNeedsTab is what a key pressed outside a Rex terminal tab reports. It
+// names no flag, because the person reading it may be on a phone and cannot
+// act on one.
+func errRexNeedsTab(name string) error {
+	return fmt.Errorf("%q can only run from a terminal tab in Rex. Open this from a terminal tab in Rex.", name) //nolint:staticcheck // ST1005: user-facing message, shown verbatim
+}
+
+// rexServerDefaultPATH is the Rex server's own PATH (read from the server
+// process). It is the floor when the caller supplied none: a layer or split
+// created through Rex does not inherit the caller's PATH.
+const rexServerDefaultPATH = "/usr/bin:/bin:/usr/sbin:/sbin"
+
+// rexDroppedEnvVars never reach a dispatched command. TMUX and TMUX_PANE would
+// make getCallerTarget pick a stale tmux session over the Rex block, as would a
+// leftover AGENC_CALLING_SESSION_NAME; a leftover mission UUID must not reach
+// an unscoped command.
+var rexDroppedEnvVars = []string{"TMUX", "TMUX_PANE", config.CallingSessionNameEnvVar, config.CallingMissionUUIDEnvVar}
+
+// rexPlanRunner is the part of rex.Runner dispatch uses, so tests can record
+// the calls.
+type rexPlanRunner interface {
+	OpenLayer(callerBlock string, argv []string, env map[string]string, w, h float64) error
+	Split(callerBlock, cwd string, argv []string, env map[string]string) error
+	NewTab(session, cwd string, env map[string]string) error
+}
+
+type rexDispatcher struct {
+	agencDirpath string
+	// agencPath replaces a plan argv's leading "agenc", so the command runs
+	// the binary agenc.lua invoked rather than whatever PATH finds first.
+	agencPath      string
+	environ        []string
+	runner         rexPlanRunner
+	resolveMission func(block string) string
+	// start launches argv in the background with env and returns at once.
+	start func(argv []string, env []string) error
+}
+
+func runRexDispatch(cmd *cobra.Command, args []string) error {
+	err := newRexDispatcher().dispatch(args[0], rexDispatchBlock, rexDispatchSession)
+	if rexDispatchExitCode(err) == 3 {
+		fmt.Fprintln(os.Stderr, errRexNoMission)
+		os.Exit(3)
+	}
+	if err != nil {
+		failRexAction(err)
+	}
+	return nil
+}
+
+// rexActionFailureMessage is what Rex shows when an action fails: the plain
+// cause, with none of the Go stack frames stacktrace's default format adds.
+// The generated agenc.lua raises the whole of stderr, and that is what an
+// iPhone user reads.
+func rexActionFailureMessage(err error) string {
+	return stacktrace.RootCause(err).Error()
+}
+
+// failRexAction prints err as one plain line on stderr and exits 1.
+func failRexAction(err error) {
+	fmt.Fprintln(os.Stderr, rexActionFailureMessage(err))
+	os.Exit(1)
+}
+
+func newRexDispatcher() rexDispatcher {
+	agencDirpath, _ := config.GetAgencDirpath()
+	agencPath, err := os.Executable()
+	if err != nil {
+		agencPath = ""
+	}
+	logFilepath := config.GetPaletteLogFilepath(agencDirpath)
+	return rexDispatcher{
+		agencDirpath:   agencDirpath,
+		agencPath:      agencPath,
+		environ:        os.Environ(),
+		runner:         rex.NewRunner(),
+		resolveMission: resolveMissionUUIDForPane,
+		start: func(argv []string, env []string) error {
+			return startDetachedToLog(argv, env, logFilepath)
+		},
+	}
+}
+
+// rexDispatchExitCode maps a dispatch result to the process exit code.
+func rexDispatchExitCode(err error) int {
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, errRexNoMission):
+		return 3
+	default:
+		return 1
+	}
+}
+
+// dispatch runs the palette command name for the caller in block and session.
+func (d rexDispatcher) dispatch(name, block, session string) error {
+	entry, err := findRexPaletteCommand(name)
+	if err != nil {
+		return err
+	}
+	plan := rex.PlanFor(entry)
+	if plan.Kind == rex.PlanUnsupported {
+		return fmt.Errorf("palette command %q cannot run under Rex", name)
+	}
+
+	missionUUID := ""
+	if block != "" {
+		missionUUID = d.resolveMission(block)
+	}
+	scoped := entry.IsMissionScoped() || plan.MissionDir || slices.Contains(plan.Argv, rexMissionUUIDToken)
+	if scoped && missionUUID == "" {
+		return errRexNoMission
+	}
+	if !scoped {
+		missionUUID = ""
+	}
+
+	argv, err := substituteMissionUUID(plan.Argv, missionUUID)
+	if err != nil {
+		return err
+	}
+	if len(argv) > 0 && argv[0] == agencCmdStr && d.agencPath != "" {
+		argv[0] = d.agencPath
+	}
+	cwd := ""
+	if plan.MissionDir {
+		cwd = config.GetMissionAgentDirpath(d.agencDirpath, missionUUID)
+	}
+	env := rexDispatchEnv(d.agencDirpath, block, missionUUID, environValue(d.environ, "PATH"))
+	return d.run(name, entry, plan, argv, cwd, env, block, session)
+}
+
+// run carries out plan with argv and env already resolved.
+func (d rexDispatcher) run(name string, entry config.ResolvedPaletteCommand, plan rex.Plan, argv []string, cwd string, env map[string]string, block, session string) error {
+	switch plan.Kind {
+	case rex.PlanArgv:
+		return d.start(argv, rexChildEnviron(d.environ, env))
+	case rex.PlanShell:
+		// The user's own command text, run as tmux run-shell ran it. Nothing
+		// AgenC builds is spliced into it; the caller travels in env.
+		return d.start([]string{"sh", "-c", entry.Command}, rexChildEnviron(d.environ, env))
+	case rex.PlanNewTab:
+		if session == "" {
+			return errRexNeedsTab(name)
+		}
+		return d.runner.NewTab(session, cwd, rexInteractiveEnv(env))
+	}
+
+	if block == "" {
+		return errRexNeedsTab(name)
+	}
+	switch plan.Kind {
+	case rex.PlanLayer:
+		return d.runner.OpenLayer(block, argv, env, plan.W, plan.H)
+	case rex.PlanSplitShell:
+		return d.runner.Split(block, cwd, nil, rexInteractiveEnv(env))
+	case rex.PlanSplitArgv:
+		return d.runner.Split(block, cwd, argv, env)
+	}
+	return fmt.Errorf("palette command %q has no Rex plan", name)
+}
+
+// findRexPaletteCommand looks name up among every resolved palette command,
+// whatever its title or scope: a key can be bound to a command with no
+// palette title, and a mission command pressed outside a mission must report
+// that, not "unknown". "Open <repo>" entries come from the repo library.
+func findRexPaletteCommand(name string) (config.ResolvedPaletteCommand, error) {
+	agencDirpath, err := config.GetAgencDirpath()
+	if err != nil {
+		return config.ResolvedPaletteCommand{}, stacktrace.Propagate(err, "failed to get agenc dirpath")
+	}
+	cfg, _, err := config.ReadAgencConfig(agencDirpath)
+	if err != nil {
+		return config.ResolvedPaletteCommand{}, stacktrace.Propagate(err, "failed to read config for palette commands")
+	}
+	for _, cmd := range cfg.GetResolvedPaletteCommands() {
+		if cmd.Name == name {
+			return cmd, nil
+		}
+	}
+	entries, err := buildPaletteEntries("")
+	if err != nil {
+		return config.ResolvedPaletteCommand{}, err
+	}
+	for _, entry := range entries {
+		if entry.Name == name {
+			return entry, nil
+		}
+	}
+	return config.ResolvedPaletteCommand{}, fmt.Errorf("unknown palette command %q", name)
+}
+
+// rexMissionUUIDToken is the literal argv element rex plans use for the
+// calling mission's UUID.
+const rexMissionUUIDToken = "$" + config.CallingMissionUUIDEnvVar
+
+// substituteMissionUUID returns a copy of argv with every element exactly
+// equal to the token replaced by missionUUID. A substring is never touched,
+// argv itself is never modified, and if the token is present without a usable
+// UUID it refuses rather than pass "" or the token on.
+func substituteMissionUUID(argv []string, missionUUID string) ([]string, error) {
+	out := slices.Clone(argv)
+	for i, arg := range out {
+		if arg != rexMissionUUIDToken {
+			continue
+		}
+		if missionUUID == "" || missionUUID == rexMissionUUIDToken {
+			return nil, errRexNoMission
+		}
+		out[i] = missionUUID
+	}
+	return out, nil
+}
+
+// rexDispatchEnv is the environment AgenC sets for a dispatched command, the
+// Rex counterpart of buildPaletteDispatchCommand's exports. PATH is always
+// present: a layer or split does not inherit the caller's.
+func rexDispatchEnv(agencDirpath, block, missionUUID, path string) map[string]string {
+	if path == "" {
+		path = rexServerDefaultPATH
+	}
+	env := map[string]string{"PATH": path}
+	if block != "" {
+		env[config.CallingPaneIDEnvVar] = block
+		env[config.RexBlockEnvVar] = block
+	}
+	if missionUUID != "" {
+		env[config.CallingMissionUUIDEnvVar] = missionUUID
+	}
+	if agencDirpath != "" && config.GetNamespaceSuffix(agencDirpath) != "" {
+		env["AGENC_DIRPATH"] = agencDirpath
+		if config.IsTestEnv() {
+			env[config.TestEnvVar] = "1"
+		}
+	}
+	return env
+}
+
+// rexInteractiveEnvVars are the only variables an interactive shell (a split
+// or tab running the user's shell) receives. The caller's pane, block and
+// mission stay out: in that shell, `agenc mission rename` with no argument
+// would otherwise act on the calling mission, and tmux's split-window never
+// carried them either. Rex gives the new block its own REX_BLOCK.
+var rexInteractiveEnvVars = []string{"PATH", "AGENC_DIRPATH", config.TestEnvVar}
+
+// rexInteractiveEnv is env cut down to rexInteractiveEnvVars.
+func rexInteractiveEnv(env map[string]string) map[string]string {
+	out := map[string]string{}
+	for _, k := range rexInteractiveEnvVars {
+		if v, ok := env[k]; ok {
+			out[k] = v
+		}
+	}
+	return out
+}
+
+// rexChildEnviron is base without rexDroppedEnvVars and without any key env
+// sets, followed by env in sorted order, so each key appears once.
+func rexChildEnviron(base []string, env map[string]string) []string {
+	var out []string
+	for _, kv := range base {
+		key, _, _ := strings.Cut(kv, "=")
+		if _, overridden := env[key]; overridden || slices.Contains(rexDroppedEnvVars, key) {
+			continue
+		}
+		out = append(out, kv)
+	}
+	keys := make([]string, 0, len(env))
+	for k := range env {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		out = append(out, k+"="+env[k])
+	}
+	return out
+}
+
+func environValue(environ []string, key string) string {
+	for _, kv := range environ {
+		if k, v, ok := strings.Cut(kv, "="); ok && k == key {
+			return v
+		}
+	}
+	return ""
+}
+
+// startDetachedToLog starts argv in its own session with stdout and stderr
+// appended to logFilepath, and returns without waiting, as tmux run-shell -b
+// did. The new session keeps the child alive after the Rex action that ran
+// `agenc rex dispatch` returns.
+func startDetachedToLog(argv []string, env []string, logFilepath string) error {
+	if err := os.MkdirAll(filepath.Dir(logFilepath), 0755); err != nil {
+		return stacktrace.Propagate(err, "failed to create the palette log directory")
+	}
+	logFile, err := os.OpenFile(logFilepath, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0644)
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to open the palette log '%s'", logFilepath)
+	}
+	defer logFile.Close()
+
+	child := exec.Command(argv[0], argv[1:]...)
+	child.Env = env
+	child.Stdout = logFile
+	child.Stderr = logFile
+	child.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	if err := child.Start(); err != nil {
+		return stacktrace.Propagate(err, "failed to start '%s'", argv[0])
+	}
+	return child.Process.Release()
+}

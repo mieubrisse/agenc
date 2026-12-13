@@ -590,6 +590,258 @@ run_test "paletteCommand ls does not bind newMission to C-n" \
     bash -c "'${agenc_test}' config paletteCommand ls | grep -E 'newMission.*C-n'"
 
 echo ""
+echo "--- Rex palette-items and dispatch ---"
+
+# The generated agenc.lua calls both commands as
+#   agenc rex SUB [--block B] [--session S] -- [NAME]
+# so every call below uses that shape, trailing "--" included. No block here
+# belongs to a mission, so mission-scoped commands are hidden and refused.
+rex_no_block="block:00000000-0000-0000-0000-000000000000"
+
+run_test_output_contains "rex palette-items lists showNotifications" \
+    '"id":"showNotifications"' \
+    "${agenc_test}" rex palette-items --
+
+run_test_output_contains "rex palette-items with a block and session" \
+    '"id":"showNotifications"' \
+    "${agenc_test}" rex palette-items --block "${rex_no_block}" --session e2e --
+
+run_test_output_lacks "rex palette-items hides detachMission outside a mission" \
+    'detachMission' \
+    "${agenc_test}" rex palette-items --block "${rex_no_block}" --session e2e --
+
+run_test_output_lacks "rex palette-items omits exitTmux" \
+    'exitTmux' \
+    "${agenc_test}" rex palette-items --
+
+run_test "rex dispatch -- noSuchCommand exits 1" \
+    1 \
+    "${agenc_test}" rex dispatch --block "${rex_no_block}" --session e2e -- noSuchCommand
+
+total=$((total + 1))
+printf "  %-50s " "rex dispatch error is one plain line, no stack frames..."
+rex_output=""
+rex_exit=0
+rex_output="$("${agenc_test}" rex dispatch --block "${rex_no_block}" --session e2e -- noSuchCommand 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -eq 1 ] && [ "${rex_output}" = 'unknown palette command "noSuchCommand"' ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 1 with the plain unknown-command line)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+total=$((total + 1))
+printf "  %-50s " "rex palette without a block needs a terminal tab..."
+rex_output=""
+rex_exit=0
+rex_output="$("${agenc_test}" rex palette 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -eq 1 ] && text_matches "${rex_output}" -F -- "can only run from a terminal tab in Rex" && ! text_matches "${rex_output}" -e 'goroutine' -e '\.go:'; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 1 with the needs-a-tab line and no stack frames)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+run_test "rex dispatch -- --help is a command name, not a flag" \
+    1 \
+    "${agenc_test}" rex dispatch --block "${rex_no_block}" -- --help
+
+total=$((total + 1))
+printf "  %-50s " "rex dispatch of a mission command outside one exits 3..."
+rex_output=""
+rex_exit=0
+rex_output="$("${agenc_test}" rex dispatch --block "${rex_no_block}" --session e2e -- detachMission 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -eq 3 ] && text_matches "${rex_output}" -F -- "No AgenC mission in this pane"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 3 with the no-mission message)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+# A custom command runs as sh -c, detached, with the caller in its env and
+# tmux's variables dropped. It writes what it saw; dispatch returns before it
+# finishes, so poll for the file.
+rex_probe_filepath="${test_env_dirpath}/rex-dispatch-probe.txt"
+rm -f "${rex_probe_filepath}"
+run_test "config paletteCommand add creates the dispatch probe" \
+    0 \
+    "${agenc_test}" config paletteCommand add rexDispatchProbe --title "Rex dispatch probe" \
+    --command "sleep 1; printf '%s|%s|%s' \"\$REX_BLOCK\" \"\$AGENC_CALLING_PANE_ID\" \"\${TMUX:-none}\" > '${rex_probe_filepath}'"
+
+run_test "rex dispatch starts a custom command and returns" \
+    0 \
+    "${agenc_test}" rex dispatch --block "${rex_no_block}" --session e2e -- rexDispatchProbe
+
+total=$((total + 1))
+printf "  %-50s " "the dispatched command saw the caller, not tmux..."
+rex_deadline=$((SECONDS + 15))
+while [ ! -s "${rex_probe_filepath}" ] && [ "${SECONDS}" -lt "${rex_deadline}" ]; do
+    sleep 1
+done
+rex_probe="$(cat "${rex_probe_filepath}" 2>/dev/null || true)"
+if [ "${rex_probe}" = "${rex_no_block}|${rex_no_block}|none" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (probe wrote '${rex_probe}')"
+    failed=$((failed + 1))
+fi
+"${agenc_test}" config paletteCommand rm rexDispatchProbe >/dev/null 2>&1 || true
+rm -f "${rex_probe_filepath}"
+
+echo ""
+echo "--- Rex inject and uninject (test env) ---"
+# Every Rex config here lives inside the test env, through REX_CONFIG. Under
+# AGENC_TEST_ENV inject refuses any other path and never reloads Rex, so the
+# user's real Rex config and server are never touched.
+rex_cfg_dirpath="${test_env_dirpath}/rex"
+rex_init_filepath="${rex_cfg_dirpath}/init.lua"
+rex_lua_filepath="${rex_cfg_dirpath}/agenc.lua"
+rm -rf "${rex_cfg_dirpath}"
+mkdir -p "${rex_cfg_dirpath}"
+printf -- '-- e2e user line\n' > "${rex_init_filepath}"
+cp "${rex_init_filepath}" "${test_env_dirpath}/rex-init.before"
+
+total=$((total + 1))
+printf "  %-50s " "rex inject refuses under the default tmux backend..."
+rex_output=""
+rex_exit=0
+rex_output="$(env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" rex inject 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -eq 1 ] && text_matches "${rex_output}" -F -- "agenc config set terminalBackend rex" \
+    && ! text_matches "${rex_output}" -e '\.go:' -e '--- at' \
+    && cmp -s "${rex_init_filepath}" "${test_env_dirpath}/rex-init.before"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 1 naming the fix and no write)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+run_test "config set terminalBackend rex for the rex inject tests" \
+    0 \
+    "${agenc_test}" config set terminalBackend rex
+
+total=$((total + 1))
+printf "  %-50s " "rex inject without REX_CONFIG is refused..."
+rex_output=""
+rex_exit=0
+rex_output="$(env -u REX_CONFIG -u XDG_CONFIG_HOME "${agenc_test}" rex inject 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -eq 1 ] && text_matches "${rex_output}" -F -- "AGENC_TEST_ENV"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 1 naming AGENC_TEST_ENV)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+run_test_output_contains "rex inject adds the block to a test-env init.lua" \
+    "Added the AgenC block to .*/rex/init.lua" \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" rex inject
+
+run_test_output_contains "rex inject wrote agenc.lua with AgenC's header" \
+    "^-- AgenC keybindings for Rex$" \
+    cat "${rex_lua_filepath}"
+
+cp "${rex_init_filepath}" "${test_env_dirpath}/rex-init.first"
+cp "${rex_lua_filepath}" "${test_env_dirpath}/rex-lua.first"
+
+run_test_output_contains "rex inject again finds the block in place" \
+    "The AgenC block is already in" \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" rex inject
+
+run_test "rex inject again leaves init.lua byte-identical" \
+    0 \
+    cmp "${rex_init_filepath}" "${test_env_dirpath}/rex-init.first"
+
+run_test "rex inject again leaves agenc.lua byte-identical" \
+    0 \
+    cmp "${rex_lua_filepath}" "${test_env_dirpath}/rex-lua.first"
+
+run_test_output_lacks "rex inject never reloads Rex under the test env" \
+    "Reloaded the Rex config" \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" rex inject
+
+run_test_output_contains "leaving the rex backend with keybindings installed says to uninject" \
+    "agenc rex uninject" \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" config set terminalBackend tmux
+
+run_test_output_contains "unsetting the backend with keybindings installed says to uninject" \
+    "agenc rex uninject" \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" config unset terminalBackend
+
+run_test "config set terminalBackend rex again" \
+    0 \
+    "${agenc_test}" config set terminalBackend rex
+
+run_test_output_contains "rex uninject removes the block" \
+    "Removed the AgenC block from" \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" rex uninject
+
+run_test "rex uninject restores init.lua byte for byte" \
+    0 \
+    cmp "${rex_init_filepath}" "${test_env_dirpath}/rex-init.before"
+
+run_test "rex uninject deletes agenc.lua" \
+    1 \
+    test -e "${rex_lua_filepath}"
+
+printf -- '-- not AgenC\n' > "${rex_lua_filepath}"
+run_test "rex inject refuses an agenc.lua it did not write" \
+    1 \
+    env REX_CONFIG="${rex_init_filepath}" "${agenc_test}" rex inject
+
+run_test_output_contains "the refused agenc.lua is untouched" \
+    "^-- not AgenC$" \
+    cat "${rex_lua_filepath}"
+
+run_test "the refused inject left init.lua untouched" \
+    0 \
+    cmp "${rex_init_filepath}" "${test_env_dirpath}/rex-init.before"
+
+# inject creates a missing Rex config dir; uninject removes it again once it
+# is empty, and leaves a dir that holds anything else.
+rex_fresh_dirpath="${test_env_dirpath}/rex-fresh"
+rm -rf "${rex_fresh_dirpath}"
+run_test "rex inject creates a missing config dir" \
+    0 \
+    env REX_CONFIG="${rex_fresh_dirpath}/init.lua" "${agenc_test}" rex inject
+run_test "rex uninject removes the config dir it leaves empty" \
+    0 \
+    env REX_CONFIG="${rex_fresh_dirpath}/init.lua" "${agenc_test}" rex uninject
+run_test "the empty config dir is gone after rex uninject" \
+    1 \
+    test -e "${rex_fresh_dirpath}"
+rm -rf "${rex_fresh_dirpath}"
+
+total=$((total + 1))
+printf "  %-50s " "rex inject --bogus prints the flag error..."
+rex_output=""
+rex_exit=0
+rex_output="$("${agenc_test}" rex inject --bogus 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -ne 0 ] && text_matches "${rex_output}" -F -- "unknown flag"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected non-zero naming the unknown flag)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+run_test "config unset terminalBackend after the rex inject tests" \
+    0 \
+    "${agenc_test}" config unset terminalBackend
+
+rm -rf "${rex_cfg_dirpath}" "${test_env_dirpath}/rex-init.before" "${test_env_dirpath}/rex-init.first" "${test_env_dirpath}/rex-lua.first"
+
+echo ""
 echo "--- Sleep mode (requires server) ---"
 run_test_output_contains "sleep ls shows empty initially" \
     "No sleep windows configured" \
@@ -877,6 +1129,23 @@ if text_matches "${detach_output}" -E "sandbox"; then
 else
     echo "FAIL (output missing 'sandbox' hint)"
     echo "    Output: ${detach_output}" | head -5
+    failed=$((failed + 1))
+fi
+
+# The detach picker under Rex lists with shown_with_pane=<REX_BLOCK>; the server
+# resolves the caller's session and answers 400 for a block it cannot place.
+# This exercises the new list filter end to end: the CLI sends the block, and
+# the server's refusal comes back to the user instead of an empty picker or a
+# "needs a tmux session" error.
+total=$((total + 1))
+printf "  %-50s " "mission detach picker sends the Rex block..."
+detach_picker_output=$(env -u TMUX -u AGENC_CALLING_SESSION_NAME REX_BLOCK=@e2e-no-such-block "${agenc_test}" mission detach 2>&1 || true)
+if text_matches "${detach_picker_output}" -E "could not resolve the session of calling pane" && ! text_matches "${detach_picker_output}" -E "needs a tmux session"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (expected the server's unresolvable-pane error)"
+    echo "    Output: ${detach_picker_output}" | head -5
     failed=$((failed + 1))
 fi
 
@@ -3201,6 +3470,31 @@ run_test_output_has_no_ansi "notification ls emits no ANSI" \
 run_test_output_has_no_ansi "config repoConfig ls emits no ANSI" \
     "[a-z0-9._-]+/[a-z0-9._-]+" \
     "${agenc_test}" config repoConfig ls
+
+# JSON for Rex's native picker: every title passes through encoding/json, so
+# even a title holding ESC reaches stdout as \u001b, never a raw escape.
+run_test_output_has_no_ansi "rex palette-items emits no ANSI" \
+    '"id":"showNotifications"' \
+    "${agenc_test}" rex palette-items --
+
+# inject creates init.lua in an empty test-env directory and uninject deletes
+# it again, so each pattern proves the command did its real work.
+rex_ansi_init_filepath="${test_env_dirpath}/rex-ansi/init.lua"
+rm -rf "${test_env_dirpath}/rex-ansi"
+run_test "config set terminalBackend rex for the ANSI checks" \
+    0 \
+    "${agenc_test}" config set terminalBackend rex
+run_test_output_has_no_ansi "rex inject emits no ANSI" \
+    "Created .*/rex-ansi/init.lua holding only the AgenC block" \
+    env REX_CONFIG="${rex_ansi_init_filepath}" "${agenc_test}" rex inject
+
+run_test_output_has_no_ansi "rex uninject emits no ANSI" \
+    "Deleted .*/rex-ansi/init.lua" \
+    env REX_CONFIG="${rex_ansi_init_filepath}" "${agenc_test}" rex uninject
+run_test "config unset terminalBackend after the ANSI checks" \
+    0 \
+    "${agenc_test}" config unset terminalBackend
+rm -rf "${test_env_dirpath}/rex-ansi"
 
 if [ -n "${model_short_id}" ]; then
     run_test_output_has_no_ansi "mission inspect emits no ANSI" \

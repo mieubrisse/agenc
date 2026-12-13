@@ -1,16 +1,16 @@
 ## agenc mission detach
 
-Detach a mission from the current tmux session
+Detach a mission from the current session
 
 ### Synopsis
 
-Detach a mission from the current tmux session.
+Detach a mission from the current session.
 
-Unlinks the mission's tmux window from your session. The mission keeps
+Unlinks the mission's terminal window from your session. The mission keeps
 running in the pool and can be re-attached later with 'agenc mission attach'.
 
 Without arguments, opens an interactive fzf picker showing missions
-linked to the current session.
+shown in the current session.
 With arguments, accepts a mission ID (short 8-char hex or full UUID).
 
 ```

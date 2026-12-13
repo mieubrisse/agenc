@@ -9,6 +9,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/odyssey/agenc/internal/config"
+	"github.com/odyssey/agenc/internal/rex"
 	"github.com/odyssey/agenc/internal/tmux"
 )
 
@@ -107,11 +108,17 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 
 	if key == "terminalBackend" {
 		fmt.Println("The server reads terminalBackend at start. Before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend; stopped missions resume in the new one when attached), then run 'agenc server stop' for it to take effect.")
+		if advice := rexUninjectAdvice(agencDirpath, value); advice != "" {
+			fmt.Println(advice)
+		}
 	}
 
 	if isTmuxKeybindingKey(key) {
 		if err := tmux.RefreshKeybindings(agencDirpath); err != nil {
 			fmt.Printf("Warning: failed to reload tmux keybindings: %v\n", err)
+		}
+		if err := rex.RefreshIfInstalled(agencDirpath); err != nil {
+			fmt.Printf("Warning: failed to reload Rex keybindings: %v\n", err)
 		}
 	}
 

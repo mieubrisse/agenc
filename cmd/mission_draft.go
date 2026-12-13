@@ -9,6 +9,7 @@ import (
 
 	"github.com/mieubrisse/stacktrace"
 	"github.com/odyssey/agenc/internal/database"
+	"github.com/odyssey/agenc/internal/rex"
 	"github.com/spf13/cobra"
 )
 
@@ -40,7 +41,7 @@ func runMissionDraft(cmd *cobra.Command, args []string) error {
 	if mission.TmuxPane == nil {
 		return stacktrace.NewError("mission %s has no tmux pane", database.ShortID(mission.ID))
 	}
-	targetPane := "%" + *mission.TmuxPane
+	delivery := planDraftDelivery(*mission.TmuxPane)
 
 	// The mission's short ID makes a recovered draft attributable, since drafts outlive the
 	// command and several missions' drafts accumulate side by side. The '*' is what keeps
@@ -90,6 +91,20 @@ func runMissionDraft(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
+	if delivery.viaServerPaste {
+		// Rex has no paste buffer to load: the server pastes through the terminal backend.
+		// The text travels as JSON, so invalid UTF-8 becomes U+FFFD, whereas tmux passes raw bytes.
+		text, err := os.ReadFile(tmpFilepath)
+		if err != nil {
+			return stacktrace.Propagate(err, "failed to read draft file")
+		}
+		if err := client.PasteToMission(mission.ID, string(text)); err != nil {
+			return stacktrace.Propagate(err, "failed to paste draft into mission %s", database.ShortID(mission.ID))
+		}
+		return nil
+	}
+	targetPane := delivery.tmuxTarget
+
 	loadCmd := exec.Command("tmux", "load-buffer", tmpFilepath)
 	if output, err := loadCmd.CombinedOutput(); err != nil {
 		return stacktrace.Propagate(err, "failed to load buffer into tmux: %s", string(output))
@@ -109,6 +124,21 @@ func runMissionDraft(cmd *cobra.Command, args []string) error {
 	}
 
 	return nil
+}
+
+// draftDelivery says how a finished draft reaches the mission's pane.
+type draftDelivery struct {
+	viaServerPaste bool   // Rex: POST /missions/{id}/paste
+	tmuxTarget     string // tmux: the paste-buffer -t target
+}
+
+// planDraftDelivery picks the delivery from the stored pane ID: a Rex block ID goes through the
+// server, anything else is a tmux pane number and keeps the tmux calls.
+func planDraftDelivery(paneID string) draftDelivery {
+	if rex.IsBlockID(paneID) {
+		return draftDelivery{viaServerPaste: true}
+	}
+	return draftDelivery{tmuxTarget: "%" + paneID}
 }
 
 // buildPasteBufferArgs returns the tmux arguments that paste a finished draft into the mission's

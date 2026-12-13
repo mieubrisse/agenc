@@ -6,7 +6,7 @@ Usage:
 Available Commands:
   archive     Stop and archive one or more missions
   attach      Attach a mission to your current session
-  detach      Detach a mission from the current tmux session
+  detach      Detach a mission from the current session
   inspect     Print information about a mission
   ls          List active missions
   new         Create a new mission and launch claude
@@ -17,7 +17,7 @@ Available Commands:
   rename      Rename the active session's window title for a mission
   rm          Stop and permanently remove one or more missions
   search      Search missions by conversation content
-  send-keys   Send keystrokes to a running mission's tmux pane
+  send-keys   Send keystrokes to a running mission's terminal pane
   stop        Stop one or more mission wrapper processes
 
 Flags:

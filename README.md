@@ -433,7 +433,7 @@ The **server** is a background process that keeps the factory running smoothly. 
 2. **Config auto-commit** (every 10 minutes) — If your `$AGENC_DIRPATH/config/` is a Git repo, the server auto-commits and pushes changes to Github so your config stays version-controlled
 <!-- 3. **Cron scheduler** (every 60 seconds) — Spawns headless missions on schedule for recurring tasks -->
 4. **Config watcher** (on file change) — Watches `config.yml` for changes and applies them without a server restart (e.g., enabling or disabling cron jobs)
-5. **Keybindings writer** (every 5 minutes) — Regenerates tmux keybindings to pick up any palette command changes
+5. **Keybindings writer** (every 5 minutes) — Regenerates tmux keybindings to pick up any palette command changes. Under `terminalBackend: rex` the same `-n` keys are installed into Rex with `agenc rex inject` (and removed with `agenc rex uninject`) instead
 
 The server starts automatically when you run most `agenc` commands. If it crashes, just restart it with `agenc server stop` then `agenc server start` - running missions are unaffected.
 
@@ -476,7 +476,7 @@ Key features:
 
 - **Synced repos** — keep repositories continuously up-to-date in a shared library
 <!-- - **Cron jobs** — spawn headless missions on a schedule -->
-- **Palette commands** — customize the tmux command palette and keybindings
+- **Palette commands** — customize the tmux command palette and keybindings (under `terminalBackend: rex`, install the `-n` keys into Rex with `agenc rex inject`; remove them with `agenc rex uninject`)
 - **Config auto-sync** — optionally back the config directory with Git for automatic versioning
 
 See [docs/configuration.md](docs/configuration.md) for the full reference.

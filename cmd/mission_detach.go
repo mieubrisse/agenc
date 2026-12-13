@@ -14,14 +14,14 @@ import (
 
 var missionDetachCmd = &cobra.Command{
 	Use:   detachCmdStr + " [mission-id]",
-	Short: "Detach a mission from the current tmux session",
-	Long: `Detach a mission from the current tmux session.
+	Short: "Detach a mission from the current session",
+	Long: `Detach a mission from the current session.
 
-Unlinks the mission's tmux window from your session. The mission keeps
+Unlinks the mission's terminal window from your session. The mission keeps
 running in the pool and can be re-attached later with 'agenc mission attach'.
 
 Without arguments, opens an interactive fzf picker showing missions
-linked to the current session.
+shown in the current session.
 With arguments, accepts a mission ID (short 8-char hex or full UUID).`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runMissionDetach,
@@ -29,6 +29,39 @@ With arguments, accepts a mission ID (short 8-char hex or full UUID).`,
 
 func init() {
 	missionCmd.AddCommand(missionDetachCmd)
+}
+
+// detachPickerMissions returns the running missions the caller's session
+// shows. With a tmux session it lists everything and narrows with tmuxFilter
+// (unchanged behaviour); otherwise it sends the calling Rex block and the
+// server decides which missions the session shows.
+func detachPickerMissions(
+	list func(server.ListMissionsRequest) ([]*database.Mission, error),
+	tmuxSession string,
+	callingPane string,
+	tmuxFilter func([]*database.Mission, string) []*database.Mission,
+) ([]*database.Mission, error) {
+	if tmuxSession != "" {
+		missions, err := list(server.ListMissionsRequest{})
+		if err != nil {
+			return nil, stacktrace.Propagate(err, "failed to list missions")
+		}
+		return tmuxFilter(missions, tmuxSession), nil
+	}
+	if callingPane == "" {
+		return nil, stacktrace.NewError("cannot list missions without a tmux session or a calling pane")
+	}
+	missions, err := list(server.ListMissionsRequest{ShownWithPane: callingPane})
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "failed to list missions")
+	}
+	var running []*database.Mission
+	for _, m := range missions {
+		if isMissionRunning(getMissionStatus(m.ID, m.Status, m.ClaudeState)) {
+			running = append(running, m)
+		}
+	}
+	return running, nil
 }
 
 func runMissionDetach(cmd *cobra.Command, args []string) error {
@@ -68,21 +101,17 @@ func runMissionDetach(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	// The picker filters by asking tmux which panes the session shows, so it
-	// works only under tmux. Under Rex, detach takes a mission ID.
-	if tmuxSession == "" {
-		return stacktrace.NewError("the detach picker needs a tmux session; outside tmux, pass a mission ID: agenc mission detach <id>")
-	}
-
-	// No args: list linked missions and show fzf picker. The session resolved
-	// above is also used to filter the picker entries.
-	missions, err := client.ListMissions(server.ListMissionsRequest{})
+	// No args: list the missions this session shows and pick one. Under tmux
+	// the CLI filters with tmux; under Rex the server resolves the caller's
+	// session from the block ID.
+	linkedMissions, err := detachPickerMissions(client.ListMissions, tmuxSession, callingPane, filterLinkedMissions)
 	if err != nil {
-		return stacktrace.Propagate(err, "failed to list missions")
+		return err
 	}
-
-	linkedMissions := filterLinkedMissions(missions, tmuxSession)
 	if len(linkedMissions) == 0 {
+		if tmuxSession == "" {
+			return stacktrace.NewError("no missions shown in this session")
+		}
 		return stacktrace.NewError("no missions linked to this tmux session")
 	}
 

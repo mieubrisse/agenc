@@ -1,0 +1,492 @@
+package rex
+
+import (
+	"math/rand"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"testing"
+	"testing/quick"
+
+	"github.com/odyssey/agenc/internal/config"
+)
+
+func TestBindingKeyTranslatesTodaysDefaults(t *testing.T) {
+	tests := map[string]string{
+		"-n C-y": "ctrl+y",
+		"-n C-n": "ctrl+n",
+		"-n C-m": "ctrl+m",
+		"-n C-i": "ctrl+i",
+		"-n C-p": "ctrl+p",
+		"-n C-'": "ctrl+'",
+		"-n C-.": "ctrl+.",
+	}
+	for in, want := range tests {
+		got, err := BindingKey(in)
+		if err != nil || got != want {
+			t.Errorf("BindingKey(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestBindingKeyOtherShapes(t *testing.T) {
+	tests := map[string]string{
+		"-n M-x":      "alt+x",
+		"-n C-M-x":    "ctrl+alt+x",
+		"-n C-Y":      "ctrl+y",
+		"-n M-A":      "alt+shift+a",
+		"-n S-F5":     "shift+f5",
+		"-n C-Left":   "ctrl+left",
+		"-n F1":       "f1",
+		"-n  C-y ":    "ctrl+y",
+		"-n BTab":     "shift+tab",
+		"-n C-\\":     "ctrl+\\",
+		"-n C-]":      "ctrl+]",
+		"-n M-Enter":  "alt+enter",
+		"-n C-PageUp": "ctrl+pageup",
+	}
+	for in, want := range tests {
+		got, err := BindingKey(in)
+		if err != nil || got != want {
+			t.Errorf("BindingKey(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestBindingKeyKeepsCtrlMAndCtrlILiteral(t *testing.T) {
+	// Send-keys turns tmux C-m into enter and C-i into tab, because that is
+	// what tmux sends. A binding must not: Rex keeps ctrl+m apart from enter
+	// (probe 1), and binding enter or tab would stop prompts being submitted.
+	for in, want := range map[string]string{"-n C-m": "ctrl+m", "-n C-i": "ctrl+i", "-n C-M": "ctrl+m", "-n C-I": "ctrl+i"} {
+		got, err := BindingKey(in)
+		if err != nil || got != want {
+			t.Errorf("BindingKey(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+}
+
+func TestBindingKeyRejectsTableAndJunk(t *testing.T) {
+	tests := map[string]string{
+		"f":                 "table bindings are not installed under Rex",
+		"-T agenc x":        "table bindings are not installed under Rex",
+		"-n C-\"":           "Rex binding",
+		"-n C-a; os.exit()": "-n KEY",
+		"-n":                "-n KEY",
+		"":                  "-n KEY",
+		"-n Enter":          "Enter",
+		"-n Tab":            "Tab",
+		"-n C-m\n":          "",
+		"-n KPEnter":        "Rex binding",
+		"-n C-é":            "Rex binding",
+		"-n F13":            "Rex binding",
+		"-n C-":             "Rex binding",
+		"-n C-style":        "Rex binding",
+	}
+	for in, wantMsg := range tests {
+		got, err := BindingKey(in)
+		if in == "-n C-m\n" {
+			// strings.Fields drops the trailing newline; it is still one key.
+			if err != nil || got != "ctrl+m" {
+				t.Errorf("BindingKey(%q) = %q, %v", in, got, err)
+			}
+			continue
+		}
+		if err == nil {
+			t.Errorf("BindingKey(%q) = %q, want an error", in, got)
+			continue
+		}
+		if !strings.Contains(err.Error(), wantMsg) {
+			t.Errorf("BindingKey(%q) error %q does not mention %q", in, err, wantMsg)
+		}
+	}
+}
+
+func TestValidRexKey(t *testing.T) {
+	for _, k := range []string{"ctrl+y", "ctrl+'", "alt+shift+a", "f12", "enter", "ctrl+\\", "ctrl+`", "ctrl+-", "ctrl+="} {
+		if !validRexKey(k) {
+			t.Errorf("validRexKey(%q) = false", k)
+		}
+	}
+	for _, k := range []string{"", "ctrl+", "ctrl+Y", "ctrl+\"", "f13", "cmd+y", "ctrl+y\n", "ctrl+yy", "[NumpadEnter]", "ctrl+y\") os.exit() --"} {
+		if validRexKey(k) {
+			t.Errorf("validRexKey(%q) = true", k)
+		}
+	}
+}
+
+// decodeLuaString decodes exactly the grammar luaString emits: a double-quoted
+// string of printable ASCII other than `"` and `\`, `\"`, `\\` and `\ddd` with
+// three decimal digits. Anything else is a failure. This is deliberately not
+// a full Lua decoder: it proves the output stays inside the narrow grammar.
+func decodeLuaString(t *testing.T, lit string) string {
+	t.Helper()
+	if len(lit) < 2 || lit[0] != '"' || lit[len(lit)-1] != '"' {
+		t.Fatalf("not a double-quoted literal: %q", lit)
+	}
+	body := lit[1 : len(lit)-1]
+	var out []byte
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		switch {
+		case c == '\\':
+			if i+1 >= len(body) {
+				t.Fatalf("dangling backslash in %q", lit)
+			}
+			n := body[i+1]
+			switch {
+			case n == '\\' || n == '"':
+				out = append(out, n)
+				i++
+			case i+3 < len(body) && isDigit(n) && isDigit(body[i+2]) && isDigit(body[i+3]):
+				v, _ := strconv.Atoi(body[i+1 : i+4])
+				if v > 255 {
+					t.Fatalf("escape out of range in %q", lit)
+				}
+				out = append(out, byte(v)) //nolint:gosec // G115: v is checked to be at most 255 above
+				i += 3
+			default:
+				t.Fatalf("escape outside the grammar at %d in %q", i, lit)
+			}
+		case c == '"':
+			t.Fatalf("unescaped quote in %q", lit)
+		case c < 0x20 || c > 0x7e:
+			t.Fatalf("non-printable byte 0x%02x in %q", c, lit)
+		default:
+			out = append(out, c)
+		}
+	}
+	return string(out)
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+var hostileCorpus = []string{
+	``,
+	`"`,
+	`\`,
+	"\n",
+	"\r",
+	"\x00",
+	"]]",
+	"[[",
+	"[==[",
+	`"); os.exit() --`,
+	`/opt/x"); os.execute("x") --/agenc`,
+	"🙂",
+	"\xff",
+	"\xc3\x28",
+	"\"\x001",
+	"\x7f",
+	"\t\v\f\a\b",
+	`\0`,
+	"--[[",
+	"a\x00b\nc",
+	"/usr/bin:/opt/homebrew/bin:/Users/o'brien/bin",
+}
+
+func TestLuaStringHostileCorpus(t *testing.T) {
+	for _, s := range hostileCorpus {
+		lit := luaString(s)
+		if got := decodeLuaString(t, lit); got != s {
+			t.Errorf("luaString(%q) = %s, decodes to %q", s, lit, got)
+		}
+		if strings.Contains(lit[1:len(lit)-1], "]]") && !strings.Contains(s, "]]") {
+			t.Errorf("luaString(%q) introduced ]]: %s", s, lit)
+		}
+	}
+
+	// NUL followed by a digit must use the full three-digit form, or Lua
+	// would read \01 as byte 1.
+	if got, want := luaString("\"\x001"), `"\"\0001"`; got != want {
+		t.Errorf("luaString(%q) = %s, want %s", "\"\x001", got, want)
+	}
+	if got, want := luaString("a\nb"), `"a\010b"`; got != want {
+		t.Errorf("luaString newline = %s, want %s", got, want)
+	}
+}
+
+func TestLuaStringHostilePathIsOneInertLiteral(t *testing.T) {
+	hostile := `/opt/a"); os.execute("x") --/agenc`
+	lua := GenerateAgencLua(LuaParams{AgencPath: hostile, PATH: "/usr/bin"})
+	want := `local agenc = "/opt/a\"); os.execute(\"x\") --/agenc"` + "\n"
+	if !strings.Contains(lua, want) {
+		t.Fatalf("generated Lua lacks the single escaped literal %s\n%s", want, lua)
+	}
+	if strings.Contains(lua, `os.execute("x")`) {
+		t.Errorf("hostile path escaped its literal:\n%s", lua)
+	}
+}
+
+var luaLiteralShape = regexp.MustCompile(`^"([ !#-\[\]-~]|\\\\|\\"|\\[0-9]{3})*"$`)
+
+func TestLuaStringIsPrintableASCII(t *testing.T) {
+	check := func(b []byte) bool {
+		lit := luaString(string(b))
+		return luaLiteralShape.MatchString(lit) && decodeLuaString(t, lit) == string(b)
+	}
+	cfg := &quick.Config{MaxCount: 5000, Rand: rand.New(rand.NewSource(1))} //nolint:gosec // G404: a fixed seed keeps the test reproducible; not security randomness
+	if err := quick.Check(check, cfg); err != nil {
+		t.Error(err)
+	}
+	// Every single byte value.
+	for i := 0; i < 256; i++ {
+		if !check([]byte{byte(i), '7'}) {
+			t.Errorf("byte 0x%02x fails", i)
+		}
+	}
+	for _, s := range hostileCorpus {
+		if !luaLiteralShape.MatchString(luaString(s)) {
+			t.Errorf("luaString(%q) = %s does not match the literal shape", s, luaString(s))
+		}
+	}
+}
+
+func alwaysSupported(config.ResolvedPaletteCommand) bool { return true }
+
+func todaysDefaultParams(t *testing.T) LuaParams {
+	t.Helper()
+	cfg := &config.AgencConfig{}
+	bindings, skipped := BuildLuaBindings(cfg.GetPaletteTmuxKeybinding(), cfg.GetResolvedPaletteCommands(), alwaysSupported)
+	if len(skipped) != 0 {
+		t.Fatalf("today's defaults skipped %v", skipped)
+	}
+	if len(bindings) != 7 {
+		t.Fatalf("today's defaults gave %d bindings, want 7: %v", len(bindings), bindings)
+	}
+	return LuaParams{
+		AgencPath: "/opt/homebrew/bin/agenc",
+		PATH:      "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		Bindings:  bindings,
+	}
+}
+
+func TestGeneratedLuaGolden(t *testing.T) {
+	got := GenerateAgencLua(todaysDefaultParams(t))
+	goldenFilepath := filepath.Join("testdata", "agenc.lua.golden")
+	if os.Getenv("UPDATE_GOLDEN") == "1" {
+		if err := os.WriteFile(goldenFilepath, []byte(got), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	want, err := os.ReadFile(goldenFilepath)
+	if err != nil {
+		t.Fatalf("read golden (run with UPDATE_GOLDEN=1 to create): %v", err)
+	}
+	if got != string(want) {
+		t.Errorf("generated agenc.lua differs from %s; rerun with UPDATE_GOLDEN=1 if intended\n--- got ---\n%s", goldenFilepath, got)
+	}
+}
+
+func TestGeneratedLuaIsDeterministic(t *testing.T) {
+	p := todaysDefaultParams(t)
+	p.AgencDirpath = "/tmp/agenc-test"
+	first := GenerateAgencLua(p)
+	for i := 0; i < 20; i++ {
+		if GenerateAgencLua(p) != first {
+			t.Fatal("GenerateAgencLua is not byte-identical across runs")
+		}
+	}
+}
+
+func TestGeneratedLuaEnvCarriesDirpathOnlyWhenSet(t *testing.T) {
+	p := todaysDefaultParams(t)
+	if strings.Contains(GenerateAgencLua(p), "AGENC_DIRPATH") {
+		t.Error("AGENC_DIRPATH emitted when unset")
+	}
+	p.AgencDirpath = "/tmp/agenc\"x"
+	if !strings.Contains(GenerateAgencLua(p), `local env = {PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", AGENC_DIRPATH = "/tmp/agenc\"x"}`) {
+		t.Errorf("AGENC_DIRPATH not emitted as an escaped constant:\n%s", GenerateAgencLua(p))
+	}
+}
+
+var rexBindCall = regexp.MustCompile(`(?m)^rex\.bind\(("(?:[^"\\]|\\.)*")`)
+
+func TestGeneratedLuaNeverBindsEnterOrTab(t *testing.T) {
+	cmds := []config.ResolvedPaletteCommand{
+		{Name: "a", TmuxKeybinding: "-n Enter"},
+		{Name: "b", TmuxKeybinding: "-n Tab"},
+		{Name: "c", TmuxKeybinding: "-n C-m"},
+		{Name: "d", TmuxKeybinding: "-n C-i"},
+	}
+	bindings, _ := BuildLuaBindings("-n C-y", cmds, alwaysSupported)
+	// Even bindings handed straight to the generator are filtered.
+	bindings = append(bindings, LuaBinding{RexKey: "enter", Command: "x"}, LuaBinding{RexKey: "tab"}, LuaBinding{RexKey: "bogus key", Command: "y"})
+	lua := GenerateAgencLua(LuaParams{AgencPath: "agenc", PATH: "/bin", Bindings: bindings})
+	var keys []string
+	for _, m := range rexBindCall.FindAllStringSubmatch(lua, -1) {
+		keys = append(keys, decodeLuaString(t, m[1]))
+	}
+	for _, k := range keys {
+		if k == "enter" || k == "tab" || !validRexKey(k) {
+			t.Errorf("generated Lua binds %q", k)
+		}
+	}
+	if strings.Join(keys, ",") != "ctrl+y,ctrl+m,ctrl+i" {
+		t.Errorf("bound keys = %v", keys)
+	}
+}
+
+func TestGeneratedLuaHasNoRuntimeInterpolation(t *testing.T) {
+	p := todaysDefaultParams(t)
+	p.AgencDirpath = "/tmp/x"
+	lua := GenerateAgencLua(p)
+
+	code := stripLuaComments(lua)
+	if strings.Contains(code, "..") {
+		t.Error("generated Lua uses .. concatenation")
+	}
+	for _, banned := range []string{"os.", "io.", "loadstring", "load(", "dofile", "require", "rex.set", "rex.unbind", "[[", "]]"} {
+		if strings.Contains(code, banned) {
+			t.Errorf("generated Lua contains %q", banned)
+		}
+	}
+
+	// ctx. appears only inside the argv helper's caller table constructor.
+	ctxLines := 0
+	for _, line := range strings.Split(code, "\n") {
+		if !strings.Contains(line, "ctx.") {
+			continue
+		}
+		ctxLines++
+		if strings.TrimSpace(line) != `local caller = {{"--block", ctx.block_id}, {"--session", ctx.session_id}}` {
+			t.Errorf("ctx. used outside the argv table constructor: %q", line)
+		}
+	}
+	if ctxLines != 1 {
+		t.Errorf("found %d lines with ctx., want 1", ctxLines)
+	}
+
+	// Every top-level statement is a local, a function, rex.action or rex.bind.
+	topLevel := regexp.MustCompile(`^(local |end|rex\.action\{|rex\.bind\(|\}|$)`)
+	for _, line := range strings.Split(code, "\n") {
+		if strings.HasPrefix(line, " ") {
+			continue
+		}
+		if !topLevel.MatchString(line) {
+			t.Errorf("unexpected top-level statement: %q", line)
+		}
+	}
+}
+
+// stripLuaComments removes `--` line comments that start a line, which is the
+// only comment form the generator emits.
+func stripLuaComments(lua string) string {
+	var out []string
+	for _, line := range strings.Split(lua, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "-- ") || strings.TrimSpace(line) == "--" {
+			continue
+		}
+		out = append(out, line)
+	}
+	return strings.Join(out, "\n")
+}
+
+func TestBuildLuaBindingsSkipsTmuxOnlyAndTableKeys(t *testing.T) {
+	cmds := []config.ResolvedPaletteCommand{
+		{Name: "noKey"},
+		{Name: "tableKey", TmuxKeybinding: "x"},
+		{Name: "tableKey2", TmuxKeybinding: "-T agenc d"},
+		{Name: "tmuxOnly", TmuxKeybinding: "-n C-e", Command: "tmux detach"},
+		{Name: "good", TmuxKeybinding: "-n C-g", Command: "agenc star"},
+		{Name: "dup", TmuxKeybinding: "-n C-g", Command: "agenc discord"},
+		{Name: "enterKey", TmuxKeybinding: "-n Enter", Command: "agenc star"},
+	}
+	supported := func(c config.ResolvedPaletteCommand) bool { return !strings.Contains(c.Command, "tmux") }
+	bindings, skipped := BuildLuaBindings("-T agenc k", cmds, supported)
+
+	if len(bindings) != 1 || bindings[0] != (LuaBinding{RexKey: "ctrl+g", Command: "good"}) {
+		t.Errorf("bindings = %v", bindings)
+	}
+	wantSkips := []string{"palette", "tableKey", "tableKey2", "tmuxOnly", "dup", "enterKey"}
+	if len(skipped) != len(wantSkips) {
+		t.Fatalf("skipped = %q, want one per %v", skipped, wantSkips)
+	}
+	for i, name := range wantSkips {
+		if !strings.HasPrefix(skipped[i], name+" ") {
+			t.Errorf("skip %d = %q, want it to name %q", i, skipped[i], name)
+		}
+	}
+	for _, s := range skipped {
+		if !strings.Contains(s, ":") {
+			t.Errorf("skip %q carries no reason", s)
+		}
+	}
+	if !strings.Contains(skipped[0], "table bindings are not installed under Rex") ||
+		!strings.Contains(skipped[3], "not supported under Rex") ||
+		!strings.Contains(skipped[4], "already bound") {
+		t.Errorf("skip reasons wrong: %q", skipped)
+	}
+}
+
+func TestBuildLuaBindingsPaletteFirst(t *testing.T) {
+	bindings, _ := BuildLuaBindings("-n C-y", []config.ResolvedPaletteCommand{{Name: "x", TmuxKeybinding: "-n C-x"}}, nil)
+	if len(bindings) != 2 || bindings[0] != (LuaBinding{RexKey: "ctrl+y"}) || bindings[1] != (LuaBinding{RexKey: "ctrl+x", Command: "x"}) {
+		t.Errorf("bindings = %v", bindings)
+	}
+}
+
+func TestBindingKeyBareEnterAndTabGiveTheirOwnReasons(t *testing.T) {
+	for in, want := range map[string]string{
+		"-n Enter": "would stop prompts being submitted",
+		"-n Tab":   "would swallow completion",
+	} {
+		_, err := BindingKey(in)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("BindingKey(%q) error = %v, want it to say %q", in, err, want)
+		}
+	}
+	if _, err := BindingKey("-n Tab"); err != nil && strings.Contains(err.Error(), "prompts being submitted") {
+		t.Errorf("tab's refusal borrows enter's reason: %v", err)
+	}
+}
+
+// TestGeneratedLuaPaletteHandlesPickReasons pins how the palette action reads
+// rex.ui.pick: it returns the chosen item's id (a string), or nil plus a
+// reason (Rex docs, customize/custom-ui, "When There Is No Answer"). A cancel
+// is silent; any other reason is raised so the person who pressed the key
+// sees why nothing happened; only a string id reaches dispatch.
+func TestGeneratedLuaPaletteHandlesPickReasons(t *testing.T) {
+	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
+	for _, want := range []string{
+		`local choice, why, detail = rex.ui.pick{`,
+		`if why == "cancelled" then`,
+		`error(table.concat(msg), 0)`,
+		`if type(choice) ~= "string" then`,
+		`dispatch(ctx, choice)`,
+	} {
+		if !strings.Contains(code, want) {
+			t.Errorf("generated palette action lacks %q", want)
+		}
+	}
+	if strings.Contains(code, "if choice == nil then\n    return\n  end") {
+		t.Error("palette still returns silently on every nil pick, hiding busy/no_client/timeout")
+	}
+}
+
+// TestGeneratedLuaPaletteFallsBackToLayer pins the fallback for apps that
+// cannot show rex.ui.pick: "unsupported" and "no_client" run `agenc rex
+// palette` (an fzf layer) after the silent cancel and before the raise.
+func TestGeneratedLuaPaletteFallsBackToLayer(t *testing.T) {
+	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
+	cancelled := strings.Index(code, `if why == "cancelled" then`)
+	fallback := strings.Index(code, `if why == "unsupported" or why == "no_client" then`)
+	runPalette := strings.Index(code, `run(argv(ctx, "palette"), 10)`)
+	raise := strings.Index(code, `error(table.concat(msg), 0)`)
+	if cancelled < 0 || fallback < 0 || runPalette < 0 || raise < 0 {
+		t.Fatalf("missing piece: cancelled=%d fallback=%d run=%d raise=%d", cancelled, fallback, runPalette, raise)
+	}
+	if !(cancelled < fallback && fallback < runPalette && runPalette < raise) {
+		t.Errorf("order wrong: cancelled=%d fallback=%d run=%d raise=%d", cancelled, fallback, runPalette, raise)
+	}
+	cancelBlock := code[cancelled:fallback]
+	if !strings.Contains(cancelBlock, "return") {
+		t.Error("cancelled no longer returns before the fallback")
+	}
+	for _, reason := range []string{"timeout", "busy", "failed"} {
+		if strings.Contains(code[fallback:runPalette], reason) {
+			t.Errorf("fallback condition mentions %q", reason)
+		}
+	}
+}

@@ -27,6 +27,28 @@ type Fake struct {
 
 var _ Backend = (*Fake)(nil)
 
+// FakePaster is a Fake that also implements Paster, recording each paste.
+type FakePaster struct {
+	*Fake
+	Pasted map[string][]string // paneID -> every text pasted
+}
+
+var _ Paster = (*FakePaster)(nil)
+
+// NewFakePaster returns an empty FakePaster.
+func NewFakePaster() *FakePaster {
+	return &FakePaster{Fake: NewFake(), Pasted: map[string][]string{}}
+}
+
+// Paste records text under paneID after the usual Fake error injection (the call name is "Paste").
+func (f *FakePaster) Paste(paneID, text string) error {
+	if err := f.call("Paste"); err != nil {
+		return err
+	}
+	f.Pasted[paneID] = append(f.Pasted[paneID], text)
+	return nil
+}
+
 // NewFake returns an empty Fake.
 func NewFake() *Fake {
 	return &Fake{

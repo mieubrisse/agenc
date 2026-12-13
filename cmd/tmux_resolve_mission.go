@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"net/url"
 	"strings"
 
 	"github.com/odyssey/agenc/internal/config"
@@ -29,40 +30,51 @@ func init() {
 }
 
 func runTmuxResolveMission(cmd *cobra.Command, args []string) error {
+	fmt.Print(resolveMissionUUIDForPane(args[0]))
+	return nil
+}
+
+// resolveMissionUUIDForPane returns the UUID of the active mission running in
+// the given terminal pane, or "" when there is none or it cannot be looked up.
+// paneID is a tmux pane ("%42" or "42") or a Rex block ("block:<uuid>"), the
+// two forms the server stores in missions.tmux_pane. The server resolves it;
+// the database is read directly only when the server cannot be reached.
+func resolveMissionUUIDForPane(paneID string) string {
 	// Normalize: strip leading "%" if present. $TMUX_PANE includes it (%42),
 	// but tmux format variables like #{pane_id} omit it (42). The database
-	// stores just the number.
-	paneID := strings.TrimPrefix(args[0], "%")
+	// stores just the number. A Rex block ID has no "%" and passes unchanged.
+	paneID = strings.TrimPrefix(paneID, "%")
+	if paneID == "" {
+		return ""
+	}
 
 	dirpath, err := config.GetAgencDirpath()
 	if err != nil {
-		return nil // silently exit — no mission
+		return "" // no mission
 	}
 
 	// Try the server first
 	socketFilepath := config.GetServerSocketFilepath(dirpath)
 	client := server.NewClient(socketFilepath)
 	var responses []server.MissionResponse
-	if err := client.Get("/missions?tmux_pane="+paneID, &responses); err == nil {
+	if err := client.Get("/missions?tmux_pane="+url.QueryEscape(paneID), &responses); err == nil {
 		if len(responses) > 0 {
-			fmt.Print(responses[0].ID)
+			return responses[0].ID
 		}
-		return nil
+		return ""
 	}
 
 	// Fall back to direct database access
 	dbFilepath := config.GetDatabaseFilepath(dirpath)
 	db, err := database.Open(dbFilepath)
 	if err != nil {
-		return nil // silently exit — no mission
+		return "" // no mission
 	}
 	defer db.Close()
 
 	mission, err := db.GetMissionByTmuxPane(paneID)
 	if err != nil || mission == nil {
-		return nil // not found — print nothing, exit 0
+		return "" // not found
 	}
-
-	fmt.Print(mission.ID)
-	return nil
+	return mission.ID
 }

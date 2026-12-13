@@ -18,6 +18,7 @@ Available Commands:
   notification List, read, and post AgenC notifications
   prime        Print AgenC CLI quick reference for AI agent context
   repo         Manage the repo library
+  rex          Manage AgenC's Rex integration
   server       Manage the AgenC server
   session      Manage Claude Code sessions
   star         Open the AgenC GitHub repository in your browser

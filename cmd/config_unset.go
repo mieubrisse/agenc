@@ -7,6 +7,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/odyssey/agenc/internal/config"
+	"github.com/odyssey/agenc/internal/rex"
 	"github.com/odyssey/agenc/internal/tmux"
 )
 
@@ -60,9 +61,18 @@ func runConfigUnset(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("%s unset (reverted to default)\n", key)
 
+	if key == "terminalBackend" {
+		if advice := rexUninjectAdvice(agencDirpath, ""); advice != "" {
+			fmt.Println(advice)
+		}
+	}
+
 	if isTmuxKeybindingKey(key) {
 		if err := tmux.RefreshKeybindings(agencDirpath); err != nil {
 			fmt.Printf("Warning: failed to reload tmux keybindings: %v\n", err)
+		}
+		if err := rex.RefreshIfInstalled(agencDirpath); err != nil {
+			fmt.Printf("Warning: failed to reload Rex keybindings: %v\n", err)
 		}
 	}
 
