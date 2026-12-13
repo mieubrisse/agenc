@@ -22,6 +22,8 @@
   </p>
 </p>
 
+> **This is a fork of [mieubrisse/agenc](https://github.com/mieubrisse/agenc).** It adds [Rex](https://www.superlogical.com/rex) as a second terminal backend, so you can watch and drive missions from the Rex apps on the Mac and the iPhone. tmux stays the default. The rest of this README applies to both backends; [Run missions in Rex](#7-run-missions-in-rex) covers the switch.
+
 [2026-02-16 demo](https://github.com/user-attachments/assets/feb5506a-2a79-4ffa-826b-82ccee927acf)
 
 Why AgenC
@@ -191,12 +193,12 @@ agenc config paletteCommand add newRepo \
 
 The easier way is through the Adjutant.
 
-### 5. 🤖 Adjutant
+### 4. 🤖 Adjutant
 AgenC has an AI assistant called Adjutant ("Adjutant" on the palette or `ctrl-t` for Side Adjutant) that knows how to configure AgenC, as well as launch and manage missions.
 
 You _can_ use the `agenc config` commands to configure stuff like palette commands... but now I just talk to the Adjutant for my AgenC configuration needs.
 
-### 6. Mission Management
+### 5. Mission Management
 
 When you're done with a mission, you don't need to explicitly stop it — just detach and move on. Use "Detach Mission" (`ctrl-i`) on the command palette to unlink the current mission from your tmux window, or "Exit" to leave the AgenC tmux session entirely. Either way, your missions keep running in the background. After a period of inactivity, AgenC will automatically idle-kill them. You can always re-attach later with "Attach Mission" on the command palette, which will pick up right where you left off.
 
@@ -319,7 +321,22 @@ Common examples:
 - `0 0 1 * *` — Midnight on the 1st of each month
 -->
 
-### 7. Send feedback
+### 7. Run missions in Rex
+
+By default each mission runs in a tmux window. Set `terminalBackend: rex` and each mission opens as a Rex tab instead, which the Rex apps on the Mac and the iPhone show like any other tab. Rex must be installed and running.
+
+The server reads the setting once, when it starts. To switch, stop your running missions, set the backend, then stop the server so the next command starts it on Rex:
+
+```bash
+agenc mission stop <mission-id>... # every running mission
+agenc config set terminalBackend rex
+agenc server stop
+agenc rex inject                   # installs AgenC's keybindings into Rex
+```
+
+`ctrl-y` opens the command palette, as it does in tmux. On the iPhone, open Rex's own command palette and choose "AgenC: Command Palette". A Rex tab's title starts with the mission's state: 🔴 Claude needs you, 🟡 working or waiting out a usage limit, 🟢 finished its turn and waiting for you. `agenc rex uninject` removes the keybindings again. [docs/configuration.md](docs/configuration.md) covers the setting in full.
+
+### 8. Send feedback
 I'd love to hear from you! To send me feedback you can...
 
 - Use "Send Feedback" in the command palette
@@ -431,13 +448,16 @@ When Claude exits (naturally or via `/exit`), the wrapper cleans up and stops. T
 
 ### Server
 
-The **server** is a background process that keeps the factory running smoothly. It runs six concurrent loops:
+The **server** is a background process that keeps the factory running smoothly. Its background loops include:
 
-1. **Repo sync** (every 60 seconds) — Fetches and fast-forwards repos in the shared library so new missions clone from fresh code without needing to run a slow `git clone`
-2. **Config auto-commit** (every 10 minutes) — If your `$AGENC_DIRPATH/config/` is a Git repo, the server auto-commits and pushes changes to Github so your config stays version-controlled
-<!-- 3. **Cron scheduler** (every 60 seconds) — Spawns headless missions on schedule for recurring tasks -->
-4. **Config watcher** (on file change) — Watches `config.yml` for changes and applies them without a server restart (e.g., enabling or disabling cron jobs)
-5. **Keybindings writer** (every 5 minutes) — Regenerates tmux keybindings to pick up any palette command changes. Under `terminalBackend: rex` the same `-n` keys are installed into Rex with `agenc rex inject` (and removed with `agenc rex uninject`) instead
+- **Repo sync** (every 60 seconds) — Fetches and fast-forwards repos in the shared library so new missions clone from fresh code without needing to run a slow `git clone`
+- **Config auto-commit** (every 10 minutes) — If your `$AGENC_DIRPATH/config/` is a Git repo, the server auto-commits and pushes changes to Github so your config stays version-controlled
+- **Config watcher** (on file change) — Watches `config.yml` for changes and applies them without a server restart
+- **Keybindings writer** (every 5 minutes) — Regenerates tmux keybindings to pick up any palette command changes. Under `terminalBackend: rex` the same `-n` keys are installed into Rex with `agenc rex inject` (and removed with `agenc rex uninject`) instead
+- **Idle timeout** — Stops missions that are detached and have been idle for longer than the timeout
+- **Writeable-copy sync** — Keeps each writeable copy committed and pushed
+
+[docs/system-architecture.md](docs/system-architecture.md) lists every loop and what it does.
 
 The server starts automatically when you run most `agenc` commands. If it crashes, just restart it with `agenc server stop` then `agenc server start` - running missions are unaffected.
 
@@ -513,7 +533,7 @@ sudo rm -rf /Library/Developer/CommandLineTools
 xcode-select --install
 ```
 
-Then retry `brew install agenc`.
+Then retry `brew install swade1987/tap/agenc`.
 
 Upgrading AgenC
 ----------------
@@ -555,7 +575,8 @@ Local Development
 
 `govulncheck` is not pinned there because nothing in the build currently invokes
 it — it was dropped from `make check` in April 2026 and the docs did not follow.
-Wiring the vulnerability scan back up is tracked in `agenc-2x6f`.
+Wiring the vulnerability scan back up is tracked in
+[#51](https://github.com/swade1987/agenc/issues/51).
 
 ### Build
 
@@ -579,8 +600,8 @@ never run `make` in a clone, the hook is not yet active; run `make setup`.
 
 ### Continuous integration
 
-`.github/workflows/ci.yml` runs `make check` on every push and pull request. It is
-the same gate as the pre-commit hook, so a commit that reached the repo with hooks
+`.github/workflows/ci.yml` runs `make check` on every pull request and on every
+push to `main`. It is the same gate as the pre-commit hook, so a commit that reached the repo with hooks
 bypassed or inactive still fails here.
 
 Local hooks stop honest mistakes; CI detects bypasses. Neither *prevents* a red
