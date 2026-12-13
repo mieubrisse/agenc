@@ -1,0 +1,80 @@
+name: Bug report
+description: Something in AgenC is not working as documented.
+title: "bug: "
+labels:
+  - bug
+  - needs-triage
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. Issues are public: do not include tokens, secrets or private repository names anywhere in this form. Use made-up values instead.
+
+        To report a security vulnerability, do not use this form. Follow the [security policy](https://github.com/swade1987/agenc/blob/main/SECURITY.md) instead.
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before you start
+      options:
+        - label: I ran `agenc doctor` and it did not explain the problem.
+          required: true
+        - label: I searched the existing issues and this has not been reported.
+          required: true
+  - type: input
+    id: version
+    attributes:
+      label: AgenC version
+      description: The output of `agenc version`.
+    validations:
+      required: true
+  - type: dropdown
+    id: backend
+    attributes:
+      label: Terminal backend
+      description: The output of `agenc config get terminalBackend`. `unset` means tmux, the default.
+      options:
+        - tmux
+        - Rex
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+      description: For example macOS 26.1 or Ubuntu 24.04.
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: What you saw, including the exact error message if there was one.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        Relevant output, for example from `agenc doctor` or the command that failed.
+
+        **Remove tokens, secrets and private repository names before pasting.** This issue is public.
+      render: text
+    validations:
+      required: false
