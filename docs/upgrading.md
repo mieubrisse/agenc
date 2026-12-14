@@ -10,7 +10,7 @@ Breaking Changes
 
 ### `agenc discord` and the "Join the Discord" palette entry are gone
 
-*Not yet released.*
+*Shipped in v0.17.0.*
 
 Both opened the upstream project's Discord server, which this fork has no presence in, and `agenc discord` only worked with Google Chrome installed. For help, see [docs/troubleshooting.md](troubleshooting.md) or open an issue.
 
