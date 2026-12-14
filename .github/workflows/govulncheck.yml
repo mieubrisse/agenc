@@ -1,0 +1,38 @@
+name: govulncheck
+
+# Fails when agenc's code can reach a function with a known vulnerability. The
+# weekly run catches advisories published after the code last changed.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: govulncheck-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  govulncheck:
+    name: govulncheck
+    # macOS, like make check: some packages build only for darwin, and the
+    # standard library's advisories depend on the target OS.
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+
+      # make vulncheck installs the govulncheck version pinned in the Makefile.
+      - name: Run govulncheck
+        run: make vulncheck

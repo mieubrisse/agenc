@@ -49,9 +49,11 @@ export GOTOOLCHAIN := go$(shell awk '/^go /{print $$2; exit}' go.mod)
 # code nobody touched. CI runs the same `make check`, so it uses them too.
 GOLANGCI_LINT_VERSION := v2.11.4
 DEADCODE_VERSION      := v0.43.0
+GOVULNCHECK_VERSION   := v1.11.0
 TOOLS_DIR             := $(CURDIR)/$(BUILD_DIR)/tools/$(GOTOOLCHAIN)
 GOLANGCI_LINT         := $(TOOLS_DIR)/golangci-lint-$(GOLANGCI_LINT_VERSION)/golangci-lint
 DEADCODE              := $(TOOLS_DIR)/deadcode-$(DEADCODE_VERSION)/deadcode
+GOVULNCHECK           := $(TOOLS_DIR)/govulncheck-$(GOVULNCHECK_VERSION)/govulncheck
 
 # golangci-lint's cache is shared per user by default, and its entries carry the
 # absolute paths of the checkout that wrote them. Another worktree at the same
@@ -77,7 +79,7 @@ COVERAGE_EXCLUDE_PATTERNS := \
 	/cmd/genprime$$ \
 	/internal/version$$
 
-.PHONY: bin build check clean tools compile docs e2e e2e-palette genprime setup test test-env test-env-clean
+.PHONY: bin build check clean tools compile docs e2e e2e-palette genprime setup test test-env test-env-clean vulncheck
 
 setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
@@ -97,6 +99,22 @@ $(GOLANGCI_LINT):
 $(DEADCODE):
 	@echo "Installing deadcode $(DEADCODE_VERSION) into $(dir $@)..."
 	@GOBIN="$(dir $@)" go install golang.org/x/tools/cmd/deadcode@$(DEADCODE_VERSION)
+
+$(GOVULNCHECK):
+	@echo "Installing govulncheck $(GOVULNCHECK_VERSION) into $(dir $@)..."
+	@GOBIN="$(dir $@)" go install golang.org/x/vuln/cmd/govulncheck@$(GOVULNCHECK_VERSION)
+
+# Fails when agenc's code can reach a function with a known vulnerability, in a
+# dependency or in the Go standard library. Kept out of `check`, which the
+# pre-commit hook runs: it downloads the vulnerability database, and a newly
+# published advisory would otherwise block every local commit. CI runs it on
+# every pull request, on main, and weekly (.github/workflows/govulncheck.yml).
+vulncheck: genprime $(GOVULNCHECK)
+	@echo "Running govulncheck..."
+	@# govulncheck runs `go list` from PATH. Point it, and GOROOT, at the toolchain
+	@# GOTOOLCHAIN selects, or a newer go on PATH answers and the scan fails.
+	@root="$$(go env GOROOT)"; GOROOT="$$root" PATH="$$root/bin:$$PATH" "$(GOVULNCHECK)" ./...
+	@echo "✓ Vulncheck OK"
 
 check: setup genprime tools
 	@echo "Checking module tidiness..."

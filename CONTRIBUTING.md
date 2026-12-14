@@ -72,9 +72,9 @@ Pull requests
 - Never put tokens, secrets or private repository names in tests, fixtures, logs or screenshots.
 - Fill in the pull request template, including how you verified the change.
 
-CI runs `make check` and `make e2e` on macOS, the DCO check, the commit and title checks, CodeQL and dependency review. The `main` ruleset requires `make check`, `make e2e`, `DCO`, `commit-lint` and `pr-lint` to pass, allows squash merges only, and requires every commit on `main` to be signed. A maintainer reviews every pull request before it is merged.
+CI runs `make check`, `make e2e` and `make vulncheck` on macOS, the DCO check, the commit and title checks, CodeQL and dependency review. The `main` ruleset requires `make check`, `make e2e`, `DCO`, `commit-lint` and `pr-lint` to pass, allows squash merges only, and requires every commit on `main` to be signed. A maintainer reviews every pull request before it is merged.
 
-Nothing in the build scans dependencies for known vulnerabilities yet; [#51](https://github.com/swade1987/agenc/issues/51) tracks adding it.
+`govulncheck` fails a pull request when agenc's code can reach a function with a known vulnerability, in a dependency or in the Go standard library. It also runs weekly, because advisories appear without any code changing. Run it locally with `make vulncheck`. It is not part of `make check`, because it downloads the vulnerability database and the pre-commit hook should not depend on the network. The usual fix is a newer Go patch release in `go.mod` or a dependency bump.
 
 Releases
 --------
