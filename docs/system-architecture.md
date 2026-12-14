@@ -469,7 +469,7 @@ $AGENC_DIRPATH/
 Configuration Reference
 -----------------------
 
-For the full `config.yml` reference (keys, defaults, annotated examples) and environment variables, see the [Configuration section of the README](../README.md#configuration). The config file is parsed by `internal/config/agenc_config.go`.
+For the full `config.yml` reference (keys, defaults, annotated examples) and environment variables, see the [configuration reference](configuration.md). The config file is parsed by `internal/config/agenc_config.go`.
 
 
 Core Packages
