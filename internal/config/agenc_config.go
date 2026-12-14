@@ -112,19 +112,19 @@ var BuiltinPaletteCommands = map[string]PaletteCommandConfig{
 	},
 	"switchMission": {
 		Title:          StringPtr("🔀  Attach Mission"),
-		Description:    StringPtr("Attach a mission to this tmux session (auto-resumes stopped/archived missions)"),
+		Description:    StringPtr("Attach a mission to this session (auto-resumes stopped/archived missions)"),
 		Command:        StringPtr(`tmux display-popup -E -w 85% -h 80% "agenc mission attach"`),
 		TmuxKeybinding: StringPtr("-n C-m"),
 	},
 	"detachMission": {
 		Title:          StringPtr("🔌  Detach Mission"),
-		Description:    StringPtr("Unlink the focused mission from this tmux session (keeps running)"),
+		Description:    StringPtr("Unlink the focused mission from this session (keeps running)"),
 		Command:        StringPtr("agenc mission detach $AGENC_CALLING_MISSION_UUID"),
 		TmuxKeybinding: StringPtr("-n C-i"),
 	},
 	"sideShell": {
 		Title:          StringPtr("🐚  Side Shell"),
-		Description:    StringPtr("Split pane and open a shell in the current mission's workspace"),
+		Description:    StringPtr("Open a shell beside the mission, in its workspace"),
 		Command:        StringPtr(`tmux split-window -h -c "${AGENC_DIRPATH:-$HOME/.agenc}/missions/$AGENC_CALLING_MISSION_UUID/agent" $SHELL`),
 		TmuxKeybinding: StringPtr("-n C-p"),
 	},

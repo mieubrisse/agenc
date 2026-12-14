@@ -1867,3 +1867,29 @@ paletteCommands:
 		}
 	}
 }
+
+// paletteTextNamesTmux reports whether a palette title or description names
+// tmux. Builtin palette text is shown under every terminal backend (tmux and
+// Rex), so it must not name one backend.
+func paletteTextNamesTmux(s *string) bool {
+	return s != nil && strings.Contains(strings.ToLower(*s), "tmux")
+}
+
+func TestBuiltinPaletteTextNamesNoTerminalBackend(t *testing.T) {
+	// Positive control: the check must catch the wording that issue #39 reported.
+	if !paletteTextNamesTmux(StringPtr("Attach a mission to this tmux session (auto-resumes stopped/archived missions)")) {
+		t.Fatal("control: check failed to flag tmux wording; the test below would prove nothing")
+	}
+	if paletteTextNamesTmux(nil) {
+		t.Fatal("control: a nil text field must not be reported")
+	}
+
+	for name, cmd := range BuiltinPaletteCommands {
+		if paletteTextNamesTmux(cmd.Title) {
+			t.Errorf("builtin %q title names tmux: %q", name, *cmd.Title)
+		}
+		if paletteTextNamesTmux(cmd.Description) {
+			t.Errorf("builtin %q description names tmux: %q", name, *cmd.Description)
+		}
+	}
+}
