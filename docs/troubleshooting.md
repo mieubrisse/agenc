@@ -12,7 +12,7 @@ If you see this error during installation:
 Error: Your Command Line Tools are too outdated.
 ```
 
-This is a [Homebrew requirement](https://docs.brew.sh/Common-Issues#homebrew-is-slow), not an AgenC issue. Homebrew needs up-to-date Xcode Command Line Tools to build AgenC from source.
+This is a [Homebrew requirement](https://docs.brew.sh/Common-Issues#missing-command-line-tools), not an AgenC issue. Homebrew needs up-to-date Xcode Command Line Tools to build AgenC from source.
 
 To fix it, update your Command Line Tools:
 

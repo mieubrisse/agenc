@@ -1,0 +1,31 @@
+# Link checking for agenc's current documentation, run by .github/workflows/lychee.yml.
+#
+# Relative links between files (README.md -> docs/installation.md) are checked as local files, so a
+# renamed or missing page fails the check. Fragments are checked too, so a link to a heading that
+# was renamed fails as well.
+#
+# Which files are checked is set by the workflow's file list, not here: the README, the community
+# files, the changelog, the guides at the top of docs/ and the generated docs/cli pages. Dated
+# records (docs/plans, docs/superpowers, docs/research, specs, strategy) are left alone. They
+# describe the code as it was, and their links are not maintained.
+#
+# Every exclusion below says which link it covers and why it cannot be checked.
+
+include_fragments = "anchor-only"
+
+# Retry transient failures from external sites before failing the run.
+max_retries = 3
+retry_wait_time = 5
+
+exclude = [
+  # A placeholder, not a link: the help for `agenc repo add`, `mv` and `rm` shows it as an example
+  # of the full-URL form a repo argument accepts, and the generated docs/cli pages carry it.
+  '^https://github\.com/owner/repo$',
+]
+
+# Dated records at the top of docs/, which the workflow's 'docs/*.md' would otherwise pick up.
+exclude_path = [
+  'docs/2026-02-16_demo-script\.md$',
+  'docs/metrics-baseline\.md$',
+  'docs/research-background-coding-agents-2026\.md$',
+]
