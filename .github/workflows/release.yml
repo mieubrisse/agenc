@@ -1,32 +1,132 @@
-name: Release
+name: release
+
+# On a push to main, release-please opens or updates the release pull request, which shows the next
+# version and its changelog. Merging that pull request makes release-please tag the commit and
+# create the GitHub release, and the goreleaser job then builds the archives and uploads them to it.
+#
+# release-please acts as a GitHub App (secrets RELEASE_APP_CLIENT_ID and RELEASE_APP_PRIVATE_KEY),
+# not as the built-in GITHUB_TOKEN, because GitHub runs no workflows for pull requests that token
+# opens or updates, so the release pull request would never get its required checks. No workflow in
+# this repository triggers on tags or releases, so the App's tag does not start a second build:
+# goreleaser runs only here, in the same run as release-please.
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
 
 permissions:
-  contents: write
+  contents: read
+
+concurrency:
+  # One release run at a time, so two runs never upload to the same release at once.
+  group: release
+  cancel-in-progress: false
 
 jobs:
-  release:
+  release-please:
+    name: release-please
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      # release-please writes with the App's token; GITHUB_TOKEN only reads the config below.
+      contents: read
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
     steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Harden the runner (audit outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
         with:
-          fetch-depth: 0
+          egress-policy: audit
+      # Fail with a clear message rather than an authentication error deep in the next step.
+      - name: Check the release App's secrets are set
+        env:
+          CLIENT_ID: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          PRIVATE_KEY: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+        run: |
+          missing=""
+          [ -n "$CLIENT_ID" ] || missing="$missing RELEASE_APP_CLIENT_ID"
+          [ -n "$PRIVATE_KEY" ] || missing="$missing RELEASE_APP_PRIVATE_KEY"
+          if [ -n "$missing" ]; then
+            echo "::error::Repository secret(s) not set:$missing. release-please needs the release GitHub App; see the Releases section of CONTRIBUTING.md."
+            exit 1
+          fi
+      - name: Create a token for the release App
+        id: app-token
+        uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
+        with:
+          client-id: ${{ secrets.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          # This repository only, with only what release-please uses.
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          # Commit to the release branch, and create the tag and the GitHub release.
+          permission-contents: write
+          # Open and update the release pull request.
+          permission-pull-requests: write
+          # Add and change the release pull request's labels.
+          permission-issues: write
+      # The release commit is authored by the App's bot account, so its Signed-off-by line must name
+      # that account, or the DCO check fails the release pull request. release-please reads the
+      # sign-off from release-please-config.json on main.
+      - name: Check the sign-off names the release App
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APP_SLUG: ${{ steps.app-token.outputs.app-slug }}
+        run: |
+          set -eu
+          bot_id=$(gh api "users/${APP_SLUG}%5Bbot%5D" --jq .id)
+          want="${APP_SLUG}[bot] <${bot_id}+${APP_SLUG}[bot]@users.noreply.github.com>"
+          got=$(gh api "repos/${GITHUB_REPOSITORY}/contents/release-please-config.json?ref=${GITHUB_SHA}" \
+            -H "Accept: application/vnd.github.raw" | jq -r '.signoff // ""')
+          if [ "$got" != "$want" ]; then
+            echo "::error file=release-please-config.json::signoff is \"$got\"; set it to \"$want\""
+            exit 1
+          fi
+      - id: release
+        uses: googleapis/release-please-action@668c1de704f17c706ec89857d41bc761a4835d9a # v5.0.2
+        with:
+          token: ${{ steps.app-token.outputs.token }}
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+  goreleaser:
+    name: goreleaser
+    needs: release-please
+    if: needs.release-please.outputs.release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      # Upload the archives to the release release-please created.
+      contents: write
+    steps:
+      - name: Harden the runner (audit outbound calls)
+        uses: step-security/harden-runner@a0aec960f8e7f7f2a0335a089fb53d28a4bedeab # v2.24.0
+        with:
+          egress-policy: audit
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
-
-      - name: Run GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+          # A release is built from a fresh module download, never from a cache another run wrote.
+          cache: false
+      - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
           version: "~> v2"
           args: release --clean
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # release-please has already published the release, so a failed or partial upload would leave
+      # a release with missing archives. Hide it as a draft; CONTRIBUTING.md says how to recover.
+      - name: Turn the release back into a draft
+        if: failure() || cancelled()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.release-please.outputs.tag_name }}
+        run: gh release edit "$TAG" -R "$GITHUB_REPOSITORY" --draft=true

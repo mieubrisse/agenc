@@ -201,7 +201,7 @@ var BuiltinPaletteCommands = map[string]PaletteCommandConfig{
 // existed may still override it, often with only a keybinding; read as a custom
 // entry that has no title or command and would stop the config loading, so these
 // names are ignored rather than validated or shown. joinDiscord went with
-// `agenc discord` (see CHANGELOG.md).
+// `agenc discord` (see docs/upgrading.md).
 var retiredPaletteCommandNames = map[string]bool{
 	"joinDiscord": true,
 }

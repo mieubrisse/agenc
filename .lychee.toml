@@ -21,6 +21,9 @@ exclude = [
   # A placeholder, not a link: the help for `agenc repo add`, `mv` and `rm` shows it as an example
   # of the full-URL form a repo argument accepts, and the generated docs/cli pages carry it.
   '^https://github\.com/owner/repo$',
+  # The compare links release-please writes into CHANGELOG.md. The newest one points at a tag that
+  # merging the release pull request creates, so it is a 404 while that pull request is open.
+  '^https://github\.com/swade1987/agenc/compare/',
 ]
 
 # Dated records at the top of docs/, which the workflow's 'docs/*.md' would otherwise pick up.

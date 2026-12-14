@@ -1,0 +1,10 @@
+{
+  "$schema": "https://raw.githubusercontent.com/googleapis/release-please/main/schemas/config.json",
+  "signoff": "swade1987-release-bot[bot] <367541123+swade1987-release-bot[bot]@users.noreply.github.com>",
+  "packages": {
+    ".": {
+      "release-type": "go",
+      "bump-minor-pre-major": true
+    }
+  }
+}

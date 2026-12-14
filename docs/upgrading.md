@@ -1,0 +1,123 @@
+Upgrading
+=========
+
+This page lists every release change that can break an existing setup, newest first, each with what to do when you upgrade. Read it before `brew upgrade agenc`. The full list of changes in each release is in [`CHANGELOG.md`](../CHANGELOG.md).
+
+An entry is written in the pull request that makes the change, marked *Not yet released.* until a release ships it.
+
+Breaking Changes
+----------------
+
+### `agenc discord` and the "Join the Discord" palette entry are gone
+
+*Not yet released.*
+
+Both opened the upstream project's Discord server, which this fork has no presence in, and `agenc discord` only worked with Google Chrome installed. For help, see [docs/troubleshooting.md](troubleshooting.md) or open an issue.
+
+**Migration:** none needed. A `config.yml` that still overrides `joinDiscord` under `paletteCommands`, for example to give it a keybinding, keeps loading: AgenC ignores that entry. Delete it when convenient. Scripts that call `agenc discord` now fail with `unknown command`.
+
+### `--model`, `--effort` and `defaultModel` are gone; Claude flags go after `--`
+
+*Shipped in v0.16.0.*
+
+A mission used to carry its Claude flags in two places: `agenc mission new --model` and `--effort`, stored separately, and the ordered list given after `--`. They are now one list. Retired with it: the `--model` and `--effort` flags on `agenc mission new`, the `--default-model` flag on `agenc config repoConfig set`, the `defaultModel` key in `agenc config set`, `get` and `unset`, and the `defaultModel` keys in `config.yml`, top-level and per repo. A default model is an ordinary `claudeArgs` entry. Precedence is one rule: the top-level `claudeArgs`, then the repo's, then the mission's own list, and Claude takes the last value of a repeated flag.
+
+Existing missions keep their model and effort: the database migration moves each one into that mission's list.
+
+**Migration:**
+
+Write Claude flags after `--`:
+
+```
+# Before
+agenc mission new owner/repo --model opus --effort high
+
+# After
+agenc mission new owner/repo -- --model opus --effort high
+```
+
+Move `defaultModel` into `claudeArgs` **before** you run `agenc server restart` on the new version. AgenC refuses to load a `config.yml` that still sets it, and until it loads no mission starts. The error names the exact replacement for each key:
+
+```yaml
+# Before
+defaultModel: opus
+
+# After
+claudeArgs:
+  - --model
+  - opus
+```
+
+### AgenC now installs from `swade1987/tap`
+
+*Shipped in v0.16.0.*
+
+From v0.16.0 AgenC is released from [swade1987/agenc](https://github.com/swade1987/agenc), and Homebrew installs it from [swade1987/homebrew-tap](https://github.com/swade1987/homebrew-tap), which builds it from the release's source. `mieubrisse/agenc` stays at 0.15.0, and the Debian package on `apt.fury.io/mieubrisse` is no longer updated.
+
+**Migration:**
+
+```
+brew uninstall agenc
+brew untap mieubrisse/agenc
+brew install swade1987/tap/agenc
+agenc server restart
+```
+
+Until `agenc server restart` runs, AgenC warns `Server is running <old> but CLI is <new>`. On Linux, download the archive for your architecture from the [latest release](https://github.com/swade1987/agenc/releases/latest).
+
+### AgenC no longer creates the tmux server, and tmux 3.2 is the minimum
+
+*Shipped in v0.15.0.*
+
+`tmux new-session` starts the tmux server when none is running, and the invoking process *becomes* that server. AgenC called it on startup, so whenever it won that race it took ownership of a resource outliving every AgenC process. On macOS that ownership is a privacy identity: the kernel pins the TCC "responsible process" for every pane in the server, including your own shells in sessions AgenC knows nothing about. The `agenc` binary is ad-hoc signed and cannot hold a lasting grant, so the symptom surfaces weeks later as `ls ~/Downloads` failing with `Operation not permitted` in your own terminal.
+
+AgenC now refuses to create the server and explains why. Starting it is the terminal's job.
+
+The minimum tmux version moves from 3.0 to 3.2, because the refusal uses tmux's `-N` flag ("never start the server even if the command would normally do so"), which landed in 3.2.
+
+**Migration:**
+
+With no tmux server running, `agenc` returns a refusal where it previously gave you a session. Run `tmux` in a terminal window first, then either run `agenc` from a second window that is not itself inside a tmux session, or use the AgenC command palette from inside tmux.
+
+If you are below tmux 3.2, upgrade it (`brew upgrade tmux` on Homebrew).
+
+Upgrading does **not** fix a machine whose tmux server AgenC already created: that server keeps the privacy identity it was born with for as long as it lives. To hand the slot back to your terminal:
+
+1. `agenc stash push` — snapshots every running mission and stops it.
+2. From a shell **outside** tmux, `tmux kill-server`. Run from inside a pane it kills the shell issuing it, and either way it closes every attached terminal window.
+3. Open a terminal window and run `tmux`. This is the step that puts the terminal in the responsible-process slot.
+4. `agenc stash pop`.
+
+Nothing creates the server for you after a reboot, so until you open a terminal and run `tmux`, crons refuse and write a `tmux.no-server` notification. If you run crons unattended, consider a terminal startup command or a login item.
+
+### Remove `agenc cron health`
+
+*Shipped in v0.15.0.*
+
+The `agenc cron health` command has been removed. Cron health monitoring now runs inside the agenc server, which compares each enabled cron's schedule against whether it has actually produced a mission and posts a notification naming every cron that has gone quiet.
+
+**Migration:**
+
+Remove any scripts or aliases invoking `agenc cron health`. There is no replacement command to call: a cron that stops firing is reported to you without being asked. "Quiet" means the cron has skipped two of its own cycles, so a daily cron is noticed within two days and a weekly one within two weeks.
+
+### Rename openShell to sideShell
+
+The builtin palette command "openShell" has been renamed to "sideShell" to better reflect its behavior of opening a shell in a side pane.
+
+**Migration:**
+
+If you have customized `paletteCommands.openShell` in your config.yml, rename the key to `sideShell`:
+
+```yaml
+# Before
+paletteCommands:
+  openShell:
+    title: "My Custom Shell"
+
+# After
+paletteCommands:
+  sideShell:
+    title: "My Custom Shell"
+```
+
+The display title has also changed from "🐚  Open Shell" to "🐚  Side Shell". The keybinding (`ctrl-p`) remains unchanged.

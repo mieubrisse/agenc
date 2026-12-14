@@ -39,11 +39,12 @@ checksum:
   name_template: "checksums.txt"
   algorithm: sha256
 
+release:
+  # release-please creates the GitHub release and writes its notes from CHANGELOG.md; GoReleaser
+  # only uploads the archives to it and leaves those notes alone.
+  mode: keep-existing
+  # A re-run of the goreleaser job replaces any archives a failed run left behind.
+  replace_existing_artifacts: true
+
 changelog:
-  sort: asc
-  filters:
-    exclude:
-      - "^docs:"
-      - "^test:"
-      - "^ci:"
-      - "^chore:"
+  disable: true

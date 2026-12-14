@@ -79,6 +79,12 @@ CI runs `make check`, `make e2e` and `make vulncheck` on macOS, the DCO check, t
 Releases
 --------
 
-Contributors do not cut releases. A maintainer pushes a version tag, and the release workflow builds the archives with GoReleaser and publishes the GitHub release. Homebrew users get it through [swade1987/homebrew-tap](https://github.com/swade1987/homebrew-tap), which builds the formula from the release's source.
+Contributors do not cut releases. [release-please](https://github.com/googleapis/release-please) reads the Conventional Commit messages on `main` and keeps a release pull request open with the next version and its changelog, so that pull request is where to see what the next release holds. A maintainer merges it to publish the release: release-please tags the commit and creates the GitHub release, and the same workflow builds the archives with GoReleaser and uploads them. Homebrew users get it through [swade1987/homebrew-tap](https://github.com/swade1987/homebrew-tap), which builds the formula from the release's source.
 
-`CHANGELOG.md` records only changes that can break an existing setup, each with what to do on upgrade. If your change removes or renames a command, flag or config key, or changes behaviour an existing setup relies on, say so in the pull request.
+The commit type decides the version. While agenc is below 1.0, `fix` produces a patch release, and `feat` or a breaking change (a `!` after the type, or a `BREAKING CHANGE:` footer) a minor release.
+
+release-please runs as a GitHub App installed on this repository, not with the workflow's built-in token, because GitHub runs no checks on a pull request that the built-in token opens. The App needs these repository permissions and nothing else: Contents read and write, Pull requests read and write, Issues read and write, and Metadata read. Its client ID and private key are the repository secrets `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY`, and `signoff` in `release-please-config.json` must name the App's bot account. The release workflow stops with an error that says what to fix if a secret or the sign-off is wrong.
+
+If the `goreleaser` job fails or is cancelled after release-please has published the release, it turns the release back into a draft so nobody downloads it without its archives. To recover, publish it again with `gh release edit <tag> --draft=false`, then re-run the failed job: GoReleaser finds the release through an API that returns only published releases, so a re-run against the draft would create a second release for the same tag.
+
+`CHANGELOG.md` is generated; do not edit it. [`docs/upgrading.md`](docs/upgrading.md) is written by hand and records only changes that can break an existing setup, each with what to do on upgrade. If your change removes or renames a command, flag or config key, or changes behaviour an existing setup relies on, mark the commit as breaking and add an entry there in the same pull request.

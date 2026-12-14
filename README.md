@@ -60,7 +60,7 @@ Documentation
 - If you want to know more about the code, read the [system architecture](docs/system-architecture.md).
 - If you want to know more about every command and flag, read the [CLI reference](docs/cli/agenc.md) or run `agenc --help`.
 - If you want to know more about fixing an error, read the [troubleshooting guide](docs/troubleshooting.md).
-- If you want to know more about changes that need action when you upgrade, read the [changelog](CHANGELOG.md).
+- If you want to know more about changes that need action when you upgrade, read the [upgrade guide](docs/upgrading.md).
 
 Contributing, security and license
 ----------------------------------
