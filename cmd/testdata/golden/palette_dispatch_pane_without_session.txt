@@ -55,9 +55,6 @@ export AGENC_DIRPATH=<AGENC_DIRPATH>; export AGENC_CALLING_PANE_ID=%42; tmux det
 [sendFeedback]
 export AGENC_DIRPATH=<AGENC_DIRPATH>; export AGENC_CALLING_PANE_ID=%42; agenc mission new --adjutant --prompt "I'd like to send feedback about AgenC" >> <AGENC_DIRPATH>/logs/palette.log 2>&1
 
-[joinDiscord]
-export AGENC_DIRPATH=<AGENC_DIRPATH>; export AGENC_CALLING_PANE_ID=%42; agenc discord >> <AGENC_DIRPATH>/logs/palette.log 2>&1
-
 [starAgenc]
 export AGENC_DIRPATH=<AGENC_DIRPATH>; export AGENC_CALLING_PANE_ID=%42; agenc star >> <AGENC_DIRPATH>/logs/palette.log 2>&1
 

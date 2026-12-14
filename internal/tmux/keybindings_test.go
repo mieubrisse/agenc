@@ -396,8 +396,8 @@ func TestGenerateKeybindingsContent_OutputRedirect(t *testing.T) {
 	keybindings := []CustomKeybinding{
 		{
 			Key:     "d",
-			Command: "agenc discord",
-			Comment: "joinDiscord (prefix + a, d)",
+			Command: "agenc star",
+			Comment: "starAgenc (prefix + a, d)",
 		},
 	}
 
@@ -433,8 +433,8 @@ func TestGenerateKeybindingsContent_NoRedirectWhenLogEmpty(t *testing.T) {
 	keybindings := []CustomKeybinding{
 		{
 			Key:     "d",
-			Command: "agenc discord",
-			Comment: "joinDiscord (prefix + a, d)",
+			Command: "agenc star",
+			Comment: "starAgenc (prefix + a, d)",
 		},
 	}
 

@@ -390,7 +390,7 @@ func TestBuildLuaBindingsSkipsTmuxOnlyAndTableKeys(t *testing.T) {
 		{Name: "tableKey2", TmuxKeybinding: "-T agenc d"},
 		{Name: "tmuxOnly", TmuxKeybinding: "-n C-e", Command: "tmux detach"},
 		{Name: "good", TmuxKeybinding: "-n C-g", Command: "agenc star"},
-		{Name: "dup", TmuxKeybinding: "-n C-g", Command: "agenc discord"},
+		{Name: "dup", TmuxKeybinding: "-n C-g", Command: "agenc star"},
 		{Name: "enterKey", TmuxKeybinding: "-n Enter", Command: "agenc star"},
 	}
 	supported := func(c config.ResolvedPaletteCommand) bool { return !strings.Contains(c.Command, "tmux") }

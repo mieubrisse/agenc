@@ -1844,3 +1844,26 @@ func TestValidateSessionTitleMaxWords(t *testing.T) {
 		})
 	}
 }
+
+// joinDiscord was a builtin until the fork removed `agenc discord`. A config.yml
+// written before then may still override it, for example with only a keybinding.
+// Read as a custom entry that override has no title or command and would stop the
+// config loading, and with it every mission, so a retired name is ignored instead.
+func TestPaletteCommands_RetiredBuiltinOverrideIsIgnored(t *testing.T) {
+	tmpDir := t.TempDir()
+	writeConfigYAML(t, tmpDir, `
+paletteCommands:
+  joinDiscord:
+    tmuxKeybinding: "-n C-g"
+`)
+
+	cfg, _, err := ReadAgencConfig(tmpDir)
+	if err != nil {
+		t.Fatalf("a config overriding the retired joinDiscord builtin must still load, got: %v", err)
+	}
+	for _, cmd := range cfg.GetResolvedPaletteCommands() {
+		if cmd.Name == "joinDiscord" || strings.Contains(cmd.Command, "agenc discord") {
+			t.Errorf("retired joinDiscord must not reach the palette, got %+v", cmd)
+		}
+	}
+}

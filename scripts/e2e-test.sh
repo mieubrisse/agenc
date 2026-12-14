@@ -599,6 +599,16 @@ run_test "paletteCommand ls does not bind newMission to C-n" \
     bash -c "'${agenc_test}' config paletteCommand ls | grep -E 'newMission.*C-n'"
 
 echo ""
+echo "--- Discord removed ---"
+
+run_test "agenc discord is no longer a command" \
+    1 \
+    "${agenc_test}" discord
+
+run_test_output_lacks "paletteCommand ls has no Discord entry" \
+    "joinDiscord|Discord" \
+    "${agenc_test}" config paletteCommand ls
+
 echo "--- Rex palette-items and dispatch ---"
 
 # The generated agenc.lua calls both commands as

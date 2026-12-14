@@ -55,7 +55,6 @@ var builtinPlans = map[string]Plan{
 	"stopMission":       {Kind: PlanArgv, Argv: []string{"agenc", "mission", "stop", missionUUIDToken}},
 	"reloadMission":     {Kind: PlanArgv, Argv: []string{"agenc", "mission", "reload", missionUUIDToken}},
 	"sendFeedback":      {Kind: PlanArgv, Argv: []string{"agenc", "mission", "new", "--adjutant", "--prompt", "I'd like to send feedback about AgenC"}},
-	"joinDiscord":       {Kind: PlanArgv, Argv: []string{"agenc", "discord"}},
 	"starAgenc":         {Kind: PlanArgv, Argv: []string{"agenc", "star"}},
 	"showNotifications": {Kind: PlanLayer, Argv: []string{"agenc", "notification", "manage"}, W: 0.95, H: 0.90},
 	"switchMission":     {Kind: PlanLayer, Argv: []string{"agenc", "mission", "attach"}, W: 0.85, H: 0.80},

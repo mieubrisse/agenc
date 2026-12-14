@@ -4,6 +4,14 @@ Changelog
 Breaking Changes
 ----------------
 
+### `agenc discord` and the "Join the Discord" palette entry are gone
+
+*Not yet released.*
+
+Both opened the upstream project's Discord server, which this fork has no presence in, and `agenc discord` only worked with Google Chrome installed. For help, see [docs/troubleshooting.md](docs/troubleshooting.md) or open an issue.
+
+**Migration:** none needed. A `config.yml` that still overrides `joinDiscord` under `paletteCommands`, for example to give it a keybinding, keeps loading: AgenC ignores that entry. Delete it when convenient. Scripts that call `agenc discord` now fail with `unknown command`.
+
 ### `--model`, `--effort` and `defaultModel` are gone; Claude flags go after `--`
 
 *Shipped in v0.16.0.*

@@ -14,7 +14,6 @@ const (
 	missionCmdStr  = "mission"
 	repoCmdStr     = "repo"
 	serverCmdStr   = "server"
-	discordCmdStr  = "discord"
 	tmuxCmdStr     = "tmux"
 	versionCmdStr  = "version"
 	loginCmdStr    = "login"

@@ -175,11 +175,6 @@ var BuiltinPaletteCommands = map[string]PaletteCommandConfig{
 		Description: StringPtr("Send feedback about AgenC"),
 		Command:     StringPtr(`agenc mission new --adjutant --prompt "I'd like to send feedback about AgenC"`),
 	},
-	"joinDiscord": {
-		Title:       StringPtr("👾  Join the Discord"),
-		Description: StringPtr("Join the AgenC Discord community"),
-		Command:     StringPtr("agenc discord"),
-	},
 	"starAgenc": {
 		Title:       StringPtr("⭐  Star AgenC on Github"),
 		Description: StringPtr("Open the AgenC GitHub repo in your browser"),
@@ -200,6 +195,15 @@ var BuiltinPaletteCommands = map[string]PaletteCommandConfig{
 		Description: StringPtr("Detach from the session (missions keep running in the background)"),
 		Command:     StringPtr("tmux detach"),
 	},
+}
+
+// retiredPaletteCommandNames are former builtins. A config.yml written while one
+// existed may still override it, often with only a keybinding; read as a custom
+// entry that has no title or command and would stop the config loading, so these
+// names are ignored rather than validated or shown. joinDiscord went with
+// `agenc discord` (see CHANGELOG.md).
+var retiredPaletteCommandNames = map[string]bool{
+	"joinDiscord": true,
 }
 
 // builtinPaletteCommandOrder controls the display order of builtin commands
@@ -224,7 +228,6 @@ var builtinPaletteCommandOrder = []string{
 	"restoreWorkspace",
 	"exitTmux",
 	"sendFeedback",
-	"joinDiscord",
 	"starAgenc",
 }
 
@@ -896,6 +899,9 @@ func validatePaletteCommandConfigs(cfg *AgencConfig, configFilepath string) erro
 		if err := ValidatePaletteCommandName(name); err != nil {
 			return stacktrace.Propagate(err, "invalid palette command name in %s", configFilepath)
 		}
+		if retiredPaletteCommandNames[name] {
+			continue
+		}
 		// Custom (non-builtin) entries with content must have title and command
 		_, isBuiltin := BuiltinPaletteCommands[name]
 		if !isBuiltin && !cmdCfg.IsEmpty() && !cmdCfg.Disabled {
@@ -1025,7 +1031,7 @@ func (c *AgencConfig) GetResolvedPaletteCommands() []ResolvedPaletteCommand {
 	// Process custom entries (non-builtin keys) in alphabetical order
 	customNames := make([]string, 0)
 	for name := range c.PaletteCommands {
-		if _, isBuiltin := BuiltinPaletteCommands[name]; !isBuiltin {
+		if _, isBuiltin := BuiltinPaletteCommands[name]; !isBuiltin && !retiredPaletteCommandNames[name] {
 			customNames = append(customNames, name)
 		}
 	}

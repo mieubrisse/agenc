@@ -14,7 +14,6 @@ The AgenC — agent mission management CLI
 * [agenc config](agenc_config.md)	 - Manage agenc configuration
 * [agenc cron](agenc_cron.md)	 - Manage scheduled cron jobs
 * [agenc detach](agenc_detach.md)	 - Detach from the AgenC tmux session (alias for 'agenc tmux detach')
-* [agenc discord](agenc_discord.md)	 - Open the AgenC Discord community in your browser
 * [agenc doctor](agenc_doctor.md)	 - Check for common configuration issues
 * [agenc feedback](agenc_feedback.md)	 - Launch a feedback mission with Adjutant
 * [agenc login](agenc_login.md)	 - Deprecated: use 'claude auth login' or 'agenc token set <token>'

@@ -32,8 +32,8 @@ func TestBuiltinPlanTable(t *testing.T) {
 	want := map[string]PlanKind{
 		"quickClaude": PlanArgv, "talkToAgenc": PlanArgv, "detachMission": PlanArgv,
 		"stopMission": PlanArgv, "reloadMission": PlanArgv, "sendFeedback": PlanArgv,
-		"joinDiscord": PlanArgv, "starAgenc": PlanArgv,
-		"shell": PlanNewTab, "copyMissionUuid": PlanShell, "exitTmux": PlanUnsupported,
+		"starAgenc": PlanArgv,
+		"shell":     PlanNewTab, "copyMissionUuid": PlanShell, "exitTmux": PlanUnsupported,
 		"sideShell": PlanSplitShell, "draft": PlanSplitArgv,
 	}
 	for name, kind := range want {
@@ -67,7 +67,6 @@ func TestBuiltinPlanArgvExact(t *testing.T) {
 		"stopMission":       {"agenc", "mission", "stop", u},
 		"reloadMission":     {"agenc", "mission", "reload", u},
 		"sendFeedback":      {"agenc", "mission", "new", "--adjutant", "--prompt", "I'd like to send feedback about AgenC"},
-		"joinDiscord":       {"agenc", "discord"},
 		"starAgenc":         {"agenc", "star"},
 		"showNotifications": {"agenc", "notification", "manage"},
 		"switchMission":     {"agenc", "mission", "attach"},
