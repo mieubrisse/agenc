@@ -117,6 +117,7 @@ vulncheck: genprime $(GOVULNCHECK)
 	@echo "✓ Vulncheck OK"
 
 check: setup genprime tools
+	@scripts/pre-commit-hook-test.sh
 	@echo "Checking module tidiness..."
 	@go mod tidy
 	@dirty=$$(git diff -- go.mod go.sum); \

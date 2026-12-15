@@ -5,25 +5,45 @@ set -euo pipefail
 # When git invokes this hook, it sets GIT_DIR, GIT_INDEX_FILE, etc.
 # These cause go test to fail when tests run their own git commands
 # (e.g., git init in temp directories inherits the parent git context).
+#
+# GIT_INDEX_FILE is the one the hook's own git calls still need: for
+# `git commit -a`, git builds the commit in a temporary index and hands it over
+# there. Reading the real index instead fails on the lock git already holds,
+# and checks the wrong files. So remember it, and give it back to the hook's own
+# git commands (hook_git) while go test and make run without it.
+hook_index="${GIT_INDEX_FILE:-}"
 unset GIT_DIR GIT_INDEX_FILE GIT_WORK_TREE GIT_OBJECT_DIRECTORY GIT_ALTERNATE_OBJECT_DIRECTORIES
 
+hook_git() {
+    if [ -n "${hook_index}" ]; then
+        GIT_INDEX_FILE="${hook_index}" git "$@"
+    else
+        git "$@"
+    fi
+}
+
+# Read the staged file names once. Matching them with a here-string rather than
+# a pipe into `grep -q` avoids SIGPIPE: grep -q exits on its first match, the
+# writer dies, and pipefail turns the match into a miss.
+staged_files=$(hook_git diff --cached --name-only)
+
 # Regenerate CLI docs if any cmd/ files are staged
-if git diff --cached --name-only | grep -q '^cmd/'; then
+if grep -q '^cmd/' <<< "${staged_files}"; then
     echo "Regenerating CLI docs..."
     make docs
-    git add docs/cli/
+    hook_git add docs/cli/
 fi
 
 # Check that docs/system-architecture.md is updated when internal/ packages change
 if [ "${SKIP_ARCH_CHECK:-}" != "1" ]; then
     # Get the set of internal/ top-level directory names in HEAD
-    head_dirs=$(git ls-tree --name-only -d HEAD internal/ 2>/dev/null | sed 's|^internal/||' | sort)
+    head_dirs=$(hook_git ls-tree --name-only -d HEAD internal/ 2>/dev/null | sed 's|^internal/||' | sort)
 
     # Get the set of internal/ top-level directory names in the staged tree
-    staged_dirs=$(git ls-tree --name-only -d "$(git write-tree)" internal/ 2>/dev/null | sed 's|^internal/||' | sort)
+    staged_dirs=$(hook_git ls-tree --name-only -d "$(hook_git write-tree)" internal/ 2>/dev/null | sed 's|^internal/||' | sort)
 
     if [ "${head_dirs}" != "${staged_dirs}" ]; then
-        if ! git diff --cached --name-only | grep -q '^docs/system-architecture\.md$'; then
+        if ! grep -q '^docs/system-architecture\.md$' <<< "${staged_files}"; then
             echo ""
             echo "ERROR: internal/ package directories have changed but docs/system-architecture.md was not updated."
             echo ""
