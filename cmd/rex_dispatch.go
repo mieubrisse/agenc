@@ -3,6 +3,7 @@ package cmd
 import (
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +11,7 @@ import (
 	"sort"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/mieubrisse/stacktrace"
 	"github.com/spf13/cobra"
@@ -33,7 +35,10 @@ run under Rex, exits 1.
 Builtins run their Rex plan: a program started in the background, a floating
 layer, a split of the calling block, or a new tab in --session. A custom
 command, or a builtin you overrode, runs as "sh -c COMMAND", as run-shell ran
-it. Output from background commands is appended to the palette log.
+it. Output from background commands is appended to the palette log. A
+background command that fails within a few seconds makes this command fail
+with the command's error text, so Rex shows it; one still running by then is
+left to run, and a later failure is only in the palette log.
 
 This command is called by the agenc.lua that "agenc rex inject" writes; it is
 not meant to be run by hand.`,
@@ -91,8 +96,9 @@ type rexDispatcher struct {
 	environ        []string
 	runner         rexPlanRunner
 	resolveMission func(block string) string
-	// start launches argv in the background with env and returns at once.
-	start func(argv []string, env []string) error
+	// start launches argv, the palette command name, in the background with
+	// env.
+	start func(name string, argv []string, env []string) error
 }
 
 func runRexDispatch(cmd *cobra.Command, args []string) error {
@@ -134,8 +140,8 @@ func newRexDispatcher() rexDispatcher {
 		environ:        os.Environ(),
 		runner:         rex.NewRunner(),
 		resolveMission: resolveMissionUUIDForPane,
-		start: func(argv []string, env []string) error {
-			return startDetachedToLog(argv, env, logFilepath)
+		start: func(name string, argv []string, env []string) error {
+			return startDetachedToLog(name, argv, env, logFilepath)
 		},
 	}
 }
@@ -194,11 +200,11 @@ func (d rexDispatcher) dispatch(name, block, session string) error {
 func (d rexDispatcher) run(name string, entry config.ResolvedPaletteCommand, plan rex.Plan, argv []string, cwd string, env map[string]string, block, session string) error {
 	switch plan.Kind {
 	case rex.PlanArgv:
-		return d.start(argv, rexChildEnviron(d.environ, env))
+		return d.start(name, argv, rexChildEnviron(d.environ, env))
 	case rex.PlanShell:
 		// The user's own command text, run as tmux run-shell ran it. Nothing
 		// AgenC builds is spliced into it; the caller travels in env.
-		return d.start([]string{"sh", "-c", entry.Command}, rexChildEnviron(d.environ, env))
+		return d.start(name, []string{"sh", "-c", entry.Command}, rexChildEnviron(d.environ, env))
 	case rex.PlanNewTab:
 		if session == "" {
 			return errRexNeedsTab(name)
@@ -345,11 +351,24 @@ func environValue(environ []string, key string) string {
 	return ""
 }
 
-// startDetachedToLog starts argv in its own session with stdout and stderr
-// appended to logFilepath, and returns without waiting, as tmux run-shell -b
-// did. The new session keeps the child alive after the Rex action that ran
-// `agenc rex dispatch` returns.
-func startDetachedToLog(argv []string, env []string, logFilepath string) error {
+// rexBackgroundGrace is how long dispatch waits for a background command
+// before detaching it. A command that fails within it fails the Rex action,
+// so whoever pressed the key sees the error, including on the iPhone, which
+// has no way to read the palette log. It sits well inside the 25 seconds the
+// generated agenc.lua allows dispatch. A variable so tests can shorten it.
+var rexBackgroundGrace = 3 * time.Second
+
+// rexFailureTextMaxRunes caps the command output quoted in a failure.
+const rexFailureTextMaxRunes = 300
+
+// startDetachedToLog starts argv, the palette command name, in its own
+// session with stdout and stderr appended to logFilepath, as tmux run-shell
+// -b did. It then waits up to rexBackgroundGrace: a non-zero exit in that
+// time is returned as an error quoting what the command appended to the log;
+// a zero exit, or a command still running, returns nil. The new session keeps
+// a still-running child alive after the Rex action that ran `agenc rex
+// dispatch` returns.
+func startDetachedToLog(name string, argv []string, env []string, logFilepath string) error {
 	if err := os.MkdirAll(filepath.Dir(logFilepath), 0755); err != nil {
 		return stacktrace.Propagate(err, "failed to create the palette log directory")
 	}
@@ -358,6 +377,11 @@ func startDetachedToLog(argv []string, env []string, logFilepath string) error {
 		return stacktrace.Propagate(err, "failed to open the palette log '%s'", logFilepath)
 	}
 	defer logFile.Close()
+	// Only what this child appends is quoted, never an earlier run's output.
+	var logOffset int64
+	if info, statErr := logFile.Stat(); statErr == nil {
+		logOffset = info.Size()
+	}
 
 	child := exec.Command(argv[0], argv[1:]...)
 	child.Env = env
@@ -367,5 +391,61 @@ func startDetachedToLog(argv []string, env []string, logFilepath string) error {
 	if err := child.Start(); err != nil {
 		return stacktrace.Propagate(err, "failed to start '%s'", argv[0])
 	}
-	return child.Process.Release()
+
+	// The goroutine owns the only Wait. If the timer wins it keeps waiting, so
+	// the child is reaped when it exits while this process lives; once this
+	// process exits, the orphaned child is reparented to launchd, which reaps
+	// it. Process.Release is never called, as it must not race a pending Wait.
+	exited := make(chan error, 1)
+	go func() { exited <- child.Wait() }()
+	timer := time.NewTimer(rexBackgroundGrace)
+	defer timer.Stop()
+	select {
+	case waitErr := <-exited:
+		if waitErr == nil {
+			return nil
+		}
+		return fmt.Errorf("%s failed: %s", name, rexBackgroundFailureText(waitErr, logFilepath, logOffset))
+	case <-timer.C:
+		return nil
+	}
+}
+
+// rexBackgroundFailureText is what a failed background command appended to
+// the palette log from offset, without stack-frame lines, joined with "; "
+// and capped. With nothing usable it names the exit status and the log.
+func rexBackgroundFailureText(waitErr error, logFilepath string, offset int64) string {
+	var lines []string
+	if appended, err := readFileFrom(logFilepath, offset); err == nil {
+		for _, line := range strings.Split(appended, "\n") {
+			if strings.HasPrefix(line, " --- at ") {
+				continue
+			}
+			if line = strings.TrimSpace(line); line != "" {
+				lines = append(lines, line)
+			}
+		}
+	}
+	if len(lines) == 0 {
+		return fmt.Sprintf("%s; see %s", waitErr.Error(), logFilepath)
+	}
+	text := []rune(strings.Join(lines, "; "))
+	if len(text) > rexFailureTextMaxRunes {
+		text = text[:rexFailureTextMaxRunes]
+	}
+	return string(text)
+}
+
+// readFileFrom returns the contents of filepath from offset to the end.
+func readFileFrom(filepath string, offset int64) (string, error) {
+	f, err := os.Open(filepath)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return "", err
+	}
+	data, err := io.ReadAll(f)
+	return string(data), err
 }

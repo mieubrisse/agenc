@@ -10,9 +10,12 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/mieubrisse/stacktrace"
 
@@ -197,6 +200,7 @@ func (f *fakeRexRunner) NewTab(session, cwd string, env map[string]string) error
 }
 
 type startedChild struct {
+	name string
 	argv []string
 	env  []string
 }
@@ -218,8 +222,8 @@ func newRexDispatchHarness(t *testing.T, missionUUID string, environ []string) *
 		resolveMission: func(block string) string {
 			return missionUUID
 		},
-		start: func(argv []string, env []string) error {
-			h.started = append(h.started, startedChild{argv: slices.Clone(argv), env: slices.Clone(env)})
+		start: func(name string, argv []string, env []string) error {
+			h.started = append(h.started, startedChild{name: name, argv: slices.Clone(argv), env: slices.Clone(env)})
 			return nil
 		},
 	}
@@ -399,6 +403,9 @@ func TestDispatchArgvFillsMissionUUID(t *testing.T) {
 	if !slices.Equal(h.started[0].argv, want) {
 		t.Errorf("argv = %q, want %q (no shell)", h.started[0].argv, want)
 	}
+	if h.started[0].name != "detachMission" {
+		t.Errorf("start got name %q, want the palette command's name", h.started[0].name)
+	}
 }
 
 func TestSubstituteMissionUUIDCopiesAndReplacesWholeElementsOnly(t *testing.T) {
@@ -576,5 +583,112 @@ func TestRexDispatchNeedsATabMessageNamesNoFlags(t *testing.T) {
 		if strings.Contains(err.Error(), "--") || !strings.Contains(err.Error(), "Open this from a terminal tab in Rex.") {
 			t.Errorf("message %q must name no flag and say where to open it", err.Error())
 		}
+	}
+}
+
+// shortRexBackgroundGrace shortens the grace period for one test.
+func shortRexBackgroundGrace(t *testing.T, grace time.Duration) {
+	t.Helper()
+	old := rexBackgroundGrace
+	rexBackgroundGrace = grace
+	t.Cleanup(func() { rexBackgroundGrace = old })
+}
+
+func TestStartDetachedToLogRaisesEarlyFailureWithoutStackFrames(t *testing.T) {
+	shortRexBackgroundGrace(t, 2*time.Second)
+	logFilepath := filepath.Join(t.TempDir(), "logs", "palette.log")
+	err := startDetachedToLog("stopMission", []string{"sh", "-c", `echo "Error: boom" >&2; echo " --- at x.go:1 (f) ---" >&2; exit 2`}, os.Environ(), logFilepath)
+	if err == nil {
+		t.Fatal("want an error for a command that exits 2 within the grace period")
+	}
+	msg := rexActionFailureMessage(err)
+	if !strings.HasPrefix(msg, "stopMission failed: ") || !strings.Contains(msg, "boom") {
+		t.Errorf("message = %q, want the command name and its error text", msg)
+	}
+	if strings.Contains(msg, "--- at") {
+		t.Errorf("message carries a stack frame: %q", msg)
+	}
+	logged, _ := os.ReadFile(logFilepath)
+	if !strings.Contains(string(logged), "boom") {
+		t.Errorf("the palette log lost the command's output: %q", logged)
+	}
+}
+
+func TestStartDetachedToLogSuccessReturnsNil(t *testing.T) {
+	shortRexBackgroundGrace(t, 2*time.Second)
+	logFilepath := filepath.Join(t.TempDir(), "palette.log")
+	if err := startDetachedToLog("ok", []string{"sh", "-c", "exit 0"}, os.Environ(), logFilepath); err != nil {
+		t.Errorf("exit 0 returned %v", err)
+	}
+}
+
+func TestStartDetachedToLogSilentFailureNamesExitStatusAndLog(t *testing.T) {
+	shortRexBackgroundGrace(t, 2*time.Second)
+	logFilepath := filepath.Join(t.TempDir(), "palette.log")
+	// Output an earlier run left in the log must not be quoted.
+	if err := os.WriteFile(logFilepath, []byte("Error: stale from an earlier run\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	err := startDetachedToLog("reloadMission", []string{"sh", "-c", "exit 4"}, os.Environ(), logFilepath)
+	if err == nil {
+		t.Fatal("want an error for a command that exits 4")
+	}
+	msg := rexActionFailureMessage(err)
+	if !strings.HasPrefix(msg, "reloadMission failed: ") || !strings.Contains(msg, "exit status 4") || !strings.Contains(msg, logFilepath) {
+		t.Errorf("message = %q, want the name, exit status 4 and the log path", msg)
+	}
+	if strings.Contains(msg, "stale") {
+		t.Errorf("message quotes an earlier run's output: %q", msg)
+	}
+}
+
+func TestStartDetachedToLogCapsLongOutput(t *testing.T) {
+	shortRexBackgroundGrace(t, 2*time.Second)
+	logFilepath := filepath.Join(t.TempDir(), "palette.log")
+	err := startDetachedToLog("x", []string{"sh", "-c", `i=0; while [ $i -lt 40 ]; do echo "Error: line $i of a long failure" >&2; i=$((i+1)); done; exit 1`}, os.Environ(), logFilepath)
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	msg := rexActionFailureMessage(err)
+	text := strings.TrimPrefix(msg, "x failed: ")
+	if len([]rune(text)) > 300 {
+		t.Errorf("text is %d runes, want at most 300: %q", len([]rune(text)), text)
+	}
+	if !strings.Contains(text, "line 0 of a long failure; Error: line 1") {
+		t.Errorf("lines are not joined with '; ': %q", text)
+	}
+}
+
+func TestStartDetachedToLogDetachesALongRunningCommand(t *testing.T) {
+	shortRexBackgroundGrace(t, 500*time.Millisecond)
+	dir := t.TempDir()
+	logFilepath := filepath.Join(dir, "palette.log")
+	pidFilepath := filepath.Join(dir, "pid")
+	began := time.Now()
+	err := startDetachedToLog("slow", []string{"sh", "-c", "echo $$ > '" + pidFilepath + "'; exec sleep 5"}, os.Environ(), logFilepath)
+	elapsed := time.Since(began)
+	if err != nil {
+		t.Fatalf("a still-running command returned %v", err)
+	}
+	if elapsed > 500*time.Millisecond+time.Second {
+		t.Errorf("returned after %v, want within the grace period plus a second", elapsed)
+	}
+	var pidText []byte
+	var readErr error
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
+		if pidText, readErr = os.ReadFile(pidFilepath); readErr == nil && len(pidText) > 0 {
+			break
+		}
+	}
+	if readErr != nil {
+		t.Fatalf("the command never wrote its pid: %v", readErr)
+	}
+	pid, convErr := strconv.Atoi(strings.TrimSpace(string(pidText)))
+	if convErr != nil {
+		t.Fatal(convErr)
+	}
+	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
+	if err := syscall.Kill(pid, 0); err != nil {
+		t.Errorf("the detached command is no longer running: %v", err)
 	}
 }

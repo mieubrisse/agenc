@@ -714,6 +714,28 @@ fi
 "${agenc_test}" config paletteCommand rm rexDispatchProbe >/dev/null 2>&1 || true
 rm -f "${rex_probe_filepath}"
 
+# A background command that fails at once fails dispatch with its own error
+# text on stderr, which agenc.lua raises in Rex. Stack frames are dropped.
+run_test "config paletteCommand add creates the failing probe" \
+    0 \
+    "${agenc_test}" config paletteCommand add rexDispatchFails --title "Rex dispatch failure probe" \
+    --command "echo 'Error: e2e probe failed on purpose' >&2; echo ' --- at e2e.go:1 (probe) ---' >&2; exit 3"
+
+total=$((total + 1))
+printf "  %-50s " "rex dispatch raises an early background failure..."
+rex_output=""
+rex_exit=0
+rex_output="$("${agenc_test}" rex dispatch --block "${rex_no_block}" --session e2e -- rexDispatchFails 2>&1)" || rex_exit=$?
+if [ "${rex_exit}" -eq 1 ] && [ "${rex_output}" = "rexDispatchFails failed: Error: e2e probe failed on purpose" ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 1 with the probe's error line and no stack frame)"
+    echo "    Output: ${rex_output}" | head -5
+    failed=$((failed + 1))
+fi
+"${agenc_test}" config paletteCommand rm rexDispatchFails >/dev/null 2>&1 || true
+
 echo ""
 echo "--- Rex inject and uninject (test env) ---"
 # Every Rex config here lives inside the test env, through REX_CONFIG. Under
