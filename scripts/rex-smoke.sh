@@ -3,12 +3,24 @@
 # through a real Rex server, end to end, and prints one PASS/FAIL line per
 # assertion. Exits non-zero on any FAIL.
 #
-# Manual tool only. It is NOT part of `make e2e`, because CI has no Rex. Run it
-# from the repo root after `make bin` (or `make build`), with a Rex server
-# already running (this script never starts one: every rex call passes
-# --autostart=false):
+# Manual tool only. It is NOT part of `make e2e`, because CI has no Rex. The
+# normal way to run it is
+#
+#   make rex-smoke
+#
+# which builds the binary and runs it through scripts/rex-private-smoke.sh
+# against a private, throwaway Rex server whose PATH puts the stand-in claude
+# first, then tears the test env down. Run directly, from the repo root after
+# `make bin`, it uses whatever Rex server REX_SERVER (or Rex's default) names,
+# which must already be running (this script never starts one: every rex call
+# passes --autostart=false):
 #
 #   scripts/rex-smoke.sh
+#
+# WARNING: run directly, its missions start whatever claude that Rex server's
+# blocks find first on PATH. On a developer's own server that is the real
+# claude, which starts real Claude Code sessions on their account. Prefer
+# `make rex-smoke`, which refuses to run unless a block finds the stand-in.
 #
 # It uses the isolated test environment (_test-env, created with `make
 # test-env` if missing) with terminalBackend: rex, and touches only the two Rex
@@ -486,23 +498,11 @@ check "the wrapper process exited" not kill -0 "${new_wpid}" 2>/dev/null
 echo "--- 7a. Generated config ---"
 # A stand-in claude, so the checks below can read what reaches the mission's
 # block: it echoes every byte it reads, one read per line, printable ASCII as
-# itself and anything else as <hh>.
+# itself and anything else as <hh>. Its one copy lives in scripts/testdata;
+# scripts/rex-private-smoke.sh puts the same file on its Rex server's PATH.
 fakebin_dirpath="${work_dirpath}/fakebin"
 mkdir -p "${fakebin_dirpath}"
-cat > "${fakebin_dirpath}/claude" <<'EOF'
-#!/usr/bin/perl
-$| = 1;
-system("stty raw -echo");
-print "RAWCAT READY\r\n";
-while (sysread(STDIN, my $buf, 4096)) {
-    my $out = "";
-    for my $c (split //, $buf) {
-        my $o = ord $c;
-        $out .= ($o >= 32 && $o < 127) ? $c : sprintf("<%02x>", $o);
-    }
-    print "$out\r\n";
-}
-EOF
+cp "${script_dirpath}/testdata/rex-standin-claude" "${fakebin_dirpath}/claude"
 chmod +x "${fakebin_dirpath}/claude"
 
 test_env_dirpath="$(cd _test-env && pwd -P)"
@@ -542,7 +542,12 @@ check "the broken copy's diagnostic is an error" text_has "$(printf '%s' "${brok
 # 7b. Each key's action, through rex do, from a running mission's block
 # ---------------------------------------------------------------------------
 echo "--- 7b. Keybinding actions ---"
-# The server's PATH is what the mission's wrapper finds claude on.
+# Under Rex the mission's wrapper runs in a Rex block, whose PATH Rex builds
+# from the system login PATH and the Rex server's own PATH, never from the
+# AgenC server's. So the stand-in reaches the wrapper only when the Rex
+# server's PATH carries it, as scripts/rex-private-smoke.sh arranges. The
+# restart below also puts it on the AgenC server's PATH; against any other Rex
+# server that alone does not reach the wrapper.
 agenct server stop >/dev/null
 PATH="${fakebin_dirpath}:${PATH}" agenct server start >/dev/null
 check "server restarted with the stand-in claude" server_running

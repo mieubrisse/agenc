@@ -1,0 +1,12 @@
+#!/usr/bin/perl
+$| = 1;
+system("stty raw -echo");
+print "RAWCAT READY\r\n";
+while (sysread(STDIN, my $buf, 4096)) {
+    my $out = "";
+    for my $c (split //, $buf) {
+        my $o = ord $c;
+        $out .= ($o >= 32 && $o < 127) ? $c : sprintf("<%02x>", $o);
+    }
+    print "$out\r\n";
+}

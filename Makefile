@@ -79,7 +79,7 @@ COVERAGE_EXCLUDE_PATTERNS := \
 	/cmd/genprime$$ \
 	/internal/version$$
 
-.PHONY: bin build check clean tools compile docs e2e e2e-palette genprime setup test test-env test-env-clean vulncheck
+.PHONY: bin build check clean tools compile docs e2e e2e-palette genprime rex-smoke setup test test-env test-env-clean vulncheck
 
 setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
@@ -238,6 +238,11 @@ e2e-unsandboxed: bin test-env
 # Self-contained: it builds and tears down its own AgenC environment.
 e2e-palette: bin
 	@scripts/e2e-palette-test.sh
+
+# Runs the Rex smoke test against a private, throwaway Rex server (never the
+# developer's own); needs rex, jq, sqlite3 and perl. Tears the test env down.
+rex-smoke: bin
+	@scripts/rex-private-smoke.sh; rc=$$?; $(MAKE) test-env-clean; exit $$rc
 
 test-env:
 	@echo "Creating test environment at $(TEST_ENV_DIR)/ (-> $(TEST_ENV_PHYS_DIR))..."
