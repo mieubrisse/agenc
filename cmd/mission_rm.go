@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/mieubrisse/stacktrace"
 	"github.com/spf13/cobra"
@@ -17,7 +16,8 @@ var missionRmCmd = &cobra.Command{
 	Long: `Stop and permanently remove one or more missions.
 
 Without arguments, opens an interactive fzf picker showing all missions.
-With arguments, accepts one or more mission IDs (short 8-char hex or full UUID).`,
+With arguments, accepts one or more mission IDs (short 8-char hex or full UUID).
+Every ID is removed; one that fails is reported and the rest still run.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runMissionRm,
 }
@@ -32,16 +32,14 @@ func runMissionRm(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// When multiple args are provided and each looks like a mission ID,
-	// resolve and remove each one directly without going through the picker.
-	if len(args) > 1 && allLookLikeMissionIDs(args) {
-		for _, idArg := range args {
-			if err := client.DeleteMission(idArg); err != nil {
-				return stacktrace.Propagate(err, "failed to remove mission '%s'", idArg)
+	if len(args) > 0 {
+		return forEachMissionID(client, args, "removed", func(missionID string) error {
+			if err := client.DeleteMission(missionID); err != nil {
+				return stacktrace.Propagate(err, "failed to remove")
 			}
-			fmt.Printf("Removed mission: %s\n", idArg)
-		}
-		return nil
+			fmt.Printf("Removed mission: %s\n", database.ShortID(missionID))
+			return nil
+		})
 	}
 
 	missions, err := client.ListMissions(server.ListMissionsRequest{IncludeArchived: true})
@@ -56,32 +54,14 @@ func runMissionRm(cmd *cobra.Command, args []string) error {
 
 	entries := buildMissionPickerEntries(missions, defaultPromptMaxLen)
 
-	input := strings.Join(args, " ")
-	result, err := Resolve(input, Resolver[missionPickerEntry]{
-		TryCanonical: func(input string) (missionPickerEntry, bool, error) {
-			if !looksLikeMissionID(input) {
-				return missionPickerEntry{}, false, nil
-			}
-			missionID, err := client.ResolveMissionID(input)
-			if err != nil {
-				return missionPickerEntry{}, false, stacktrace.Propagate(err, "failed to resolve mission ID")
-			}
-			// Find the entry in our missions list
-			for _, e := range entries {
-				if e.MissionID == missionID {
-					return e, true, nil
-				}
-			}
-			return missionPickerEntry{}, false, stacktrace.NewError("mission %s not found", input)
-		},
+	result, err := Resolve("", Resolver[missionPickerEntry]{
 		GetItems: func() ([]missionPickerEntry, error) { return entries, nil },
 		FormatRow: func(e missionPickerEntry) []string {
 			return []string{e.ShortID, e.LastPrompt, e.Status, e.Session, e.Repo}
 		},
-		FzfPrompt:         "Select missions to remove (TAB to multi-select): ",
-		FzfHeaders:        []string{"ID", "LAST PROMPT", "STATUS", "SESSION", "REPO"},
-		MultiSelect:       true,
-		NotCanonicalError: "not a valid mission ID",
+		FzfPrompt:   "Select missions to remove (TAB to multi-select): ",
+		FzfHeaders:  []string{"ID", "LAST PROMPT", "STATUS", "SESSION", "REPO"},
+		MultiSelect: true,
 	})
 	if err != nil {
 		return err

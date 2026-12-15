@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"regexp"
@@ -285,4 +286,40 @@ func attachedDotForPicker(isAttached bool) string {
 		return ansiGreen + "●" + ansiReset
 	}
 	return ""
+}
+
+// forEachMissionID applies action to every mission ID in args, one at a time.
+// Each argument is validated and resolved on its own; one that fails is
+// reported on stderr and the rest still run. Arguments that resolve to the
+// same mission are acted on once. It returns an error naming how many
+// arguments failed, so the command exits non-zero when any did. verb is the
+// past participle used in that error ("stopped", "archived", "removed").
+func forEachMissionID(client *server.Client, args []string, verb string, action func(missionID string) error) error {
+	seen := make(map[string]bool, len(args))
+	failures := 0
+	for _, arg := range args {
+		if !looksLikeMissionID(arg) {
+			fmt.Fprintf(os.Stderr, "Error: not a valid mission ID: %s\n", arg)
+			failures++
+			continue
+		}
+		missionID, err := client.ResolveMissionID(arg)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Error: failed to resolve mission ID %s: %v\n", arg, err)
+			failures++
+			continue
+		}
+		if seen[missionID] {
+			continue
+		}
+		seen[missionID] = true
+		if err := action(missionID); err != nil {
+			fmt.Fprintf(os.Stderr, "Error: mission %s: %v\n", database.ShortID(missionID), err)
+			failures++
+		}
+	}
+	if failures > 0 {
+		return stacktrace.NewError("%d of %d missions could not be %s", failures, len(args), verb)
+	}
+	return nil
 }

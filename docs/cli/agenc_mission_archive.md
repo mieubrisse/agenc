@@ -7,7 +7,8 @@ Stop and archive one or more missions
 Stop and archive one or more missions.
 
 Without arguments, opens an interactive fzf picker showing active missions.
-With arguments, accepts a mission ID (short 8-char hex or full UUID).
+With arguments, accepts one or more mission IDs (short 8-char hex or full UUID).
+Every ID is archived; one that fails is reported and the rest still run.
 
 ```
 agenc mission archive [mission-id...] [flags]

@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/mieubrisse/stacktrace"
 	"github.com/spf13/cobra"
@@ -17,7 +16,8 @@ var missionStopCmd = &cobra.Command{
 	Long: `Stop one or more mission wrapper processes.
 
 Without arguments, opens an interactive fzf picker showing running missions.
-With arguments, accepts a mission ID (short 8-char hex or full UUID).`,
+With arguments, accepts one or more mission IDs (short 8-char hex or full UUID).
+Every ID is stopped; one that fails is reported and the rest still run.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runMissionStop,
 }
@@ -32,23 +32,16 @@ func runMissionStop(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	input := strings.Join(args, " ")
-
-	// When a mission ID is provided, resolve and stop directly without
-	// calling ListMissions (which queries every wrapper over HTTP).
-	if input != "" {
-		if !looksLikeMissionID(input) {
-			return stacktrace.NewError("not a valid mission ID: %s", input)
-		}
-		missionID, err := client.ResolveMissionID(input)
-		if err != nil {
-			return stacktrace.Propagate(err, "failed to resolve mission ID")
-		}
-		if err := client.StopMission(missionID); err != nil {
-			return stacktrace.Propagate(err, "failed to stop mission %s", database.ShortID(missionID))
-		}
-		fmt.Printf("Mission '%s' stopped.\n", database.ShortID(missionID))
-		return nil
+	// With arguments, act on each one directly without calling ListMissions
+	// (which queries every wrapper over HTTP).
+	if len(args) > 0 {
+		return forEachMissionID(client, args, "stopped", func(missionID string) error {
+			if err := client.StopMission(missionID); err != nil {
+				return stacktrace.Propagate(err, "failed to stop")
+			}
+			fmt.Printf("Mission '%s' stopped.\n", database.ShortID(missionID))
+			return nil
+		})
 	}
 
 	// No args: list running missions and show fzf picker
@@ -65,7 +58,7 @@ func runMissionStop(cmd *cobra.Command, args []string) error {
 
 	entries := buildMissionPickerEntries(runningMissions, defaultPromptMaxLen)
 
-	result, err := Resolve(input, Resolver[missionPickerEntry]{
+	result, err := Resolve("", Resolver[missionPickerEntry]{
 		GetItems: func() ([]missionPickerEntry, error) { return entries, nil },
 		FormatRow: func(e missionPickerEntry) []string {
 			return []string{e.ShortID, e.LastPrompt, e.Session, e.Repo}

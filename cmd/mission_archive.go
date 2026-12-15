@@ -2,9 +2,9 @@ package cmd
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/mieubrisse/stacktrace"
+	"github.com/odyssey/agenc/internal/database"
 	"github.com/odyssey/agenc/internal/server"
 	"github.com/spf13/cobra"
 )
@@ -15,7 +15,8 @@ var missionArchiveCmd = &cobra.Command{
 	Long: `Stop and archive one or more missions.
 
 Without arguments, opens an interactive fzf picker showing active missions.
-With arguments, accepts a mission ID (short 8-char hex or full UUID).`,
+With arguments, accepts one or more mission IDs (short 8-char hex or full UUID).
+Every ID is archived; one that fails is reported and the rest still run.`,
 	Args: cobra.ArbitraryArgs,
 	RunE: runMissionArchive,
 }
@@ -30,6 +31,16 @@ func runMissionArchive(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
+	if len(args) > 0 {
+		return forEachMissionID(client, args, "archived", func(missionID string) error {
+			if err := client.ArchiveMission(missionID); err != nil {
+				return stacktrace.Propagate(err, "failed to archive")
+			}
+			fmt.Printf("Archived mission: %s\n", database.ShortID(missionID))
+			return nil
+		})
+	}
+
 	missions, err := client.ListMissions(server.ListMissionsRequest{})
 	if err != nil {
 		return stacktrace.Propagate(err, "failed to list missions")
@@ -42,32 +53,14 @@ func runMissionArchive(cmd *cobra.Command, args []string) error {
 
 	entries := buildMissionPickerEntries(missions, defaultPromptMaxLen)
 
-	input := strings.Join(args, " ")
-	result, err := Resolve(input, Resolver[missionPickerEntry]{
-		TryCanonical: func(input string) (missionPickerEntry, bool, error) {
-			if !looksLikeMissionID(input) {
-				return missionPickerEntry{}, false, nil
-			}
-			missionID, err := client.ResolveMissionID(input)
-			if err != nil {
-				return missionPickerEntry{}, false, stacktrace.Propagate(err, "failed to resolve mission ID")
-			}
-			// Find the entry in our active missions list
-			for _, e := range entries {
-				if e.MissionID == missionID {
-					return e, true, nil
-				}
-			}
-			return missionPickerEntry{}, false, stacktrace.NewError("mission %s is not active (may be archived)", input)
-		},
+	result, err := Resolve("", Resolver[missionPickerEntry]{
 		GetItems: func() ([]missionPickerEntry, error) { return entries, nil },
 		FormatRow: func(e missionPickerEntry) []string {
 			return []string{e.ShortID, e.LastPrompt, e.Session, e.Repo}
 		},
-		FzfPrompt:         "Select missions to archive (TAB to multi-select): ",
-		FzfHeaders:        []string{"ID", "LAST PROMPT", "SESSION", "REPO"},
-		MultiSelect:       true,
-		NotCanonicalError: "not a valid mission ID",
+		FzfPrompt:   "Select missions to archive (TAB to multi-select): ",
+		FzfHeaders:  []string{"ID", "LAST PROMPT", "SESSION", "REPO"},
+		MultiSelect: true,
 	})
 	if err != nil {
 		return err

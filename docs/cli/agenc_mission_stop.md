@@ -7,7 +7,8 @@ Stop one or more mission wrapper processes
 Stop one or more mission wrapper processes.
 
 Without arguments, opens an interactive fzf picker showing running missions.
-With arguments, accepts a mission ID (short 8-char hex or full UUID).
+With arguments, accepts one or more mission IDs (short 8-char hex or full UUID).
+Every ID is stopped; one that fails is reported and the rest still run.
 
 ```
 agenc mission stop [mission-id...] [flags]
