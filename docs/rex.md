@@ -40,4 +40,6 @@ A Rex tab's title starts with the mission's state:
 - 🟡 working, or waiting out a usage limit
 - 🟢 finished its turn and waiting for you
 
+The mission's own Claude pane is labelled `Mission Claude <id>`, so on a phone you can tell it from a shell you opened yourself.
+
 `agenc rex uninject` removes the keybindings again. The [configuration reference](configuration.md) covers the setting in full.

@@ -115,6 +115,7 @@ session_id_for_label() {
     rexc ls --json | jq -r --arg l "${1}" '.sessions[] | select(.label == $l) | .session_id'
 }
 block_session() { rexc block inspect "${1}" --json 2>/dev/null | jq -r '.session_id'; }
+block_label() { rexc block inspect "${1}" --json 2>/dev/null | jq -r '.block.label'; }
 block_window() { rexc block inspect "${1}" --json 2>/dev/null | jq -r '.block.window_id'; }
 block_pid() { rexc block call -b "${1}" process 2>/dev/null | jq -r '.child.pid'; }
 block_proc_name() { rexc block call -b "${1}" process 2>/dev/null | jq -r '.child.name'; }
@@ -307,6 +308,7 @@ check "stored pane is a Rex block ID" text_has "${pane}" '^block:'
 window_id="$(block_window "${pane}")"
 check_eq "mission block is in the caller session" "$(block_session "${pane}")" "${caller_id}"
 check "caller window label names the mission (${short_id})" text_has "$(window_label "${caller_id}" "${window_id}")" "${short_id}"
+check_eq "the mission's block is labelled Mission Claude ${short_id}" "$(block_label "${pane}")" "Mission Claude ${short_id}"
 wpid_written() { [ -n "$(wrapper_pid "${mission_id}")" ]; }
 wait_until 15 wpid_written
 wpid="$(wrapper_pid "${mission_id}")"
@@ -616,6 +618,7 @@ mission2_agent_dirpath="$(cd "_test-env/missions/${mission2_id}/agent" && pwd -P
 side_in_agent_dir() { [ "$(block_cwd "${side_block}")" = "${mission2_agent_dirpath}" ]; }
 wait_until 5 side_in_agent_dir
 check_eq_nonempty "the side shell's directory is the mission's agent directory" "$(block_cwd "${side_block}")" "${mission2_agent_dirpath}"
+check "the side shell's block does not carry the mission label" not text_has "$(block_label "${side_block}")" 'Mission Claude'
 rexc block close "${side_block}" >/dev/null 2>&1
 
 # draft: a split running agenc mission draft; the saved text is pasted into

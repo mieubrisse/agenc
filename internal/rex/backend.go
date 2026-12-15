@@ -226,7 +226,7 @@ func (b *Backend) EnsureSession(name string) error {
 
 // CreatePoolWindow opens a window in the pool session running command through
 // sh -c (Rex runs a command directly unless given a shell) and returns its
-// block ID.
+// block ID. The block is labelled "Mission Claude <windowName>".
 func (b *Backend) CreatePoolWindow(windowName, command string) (string, error) {
 	// Self-heal like tmux: the pool may have been killed since the server started.
 	if err := b.EnsurePool(); err != nil {
@@ -236,7 +236,17 @@ func (b *Backend) CreatePoolWindow(windowName, command string) (string, error) {
 	if err != nil {
 		return "", stacktrace.Propagate(err, "failed to create Rex pool window '%v'", windowName)
 	}
-	return parseCreatedBlockID(out)
+	blockID, err := parseCreatedBlockID(out)
+	if err != nil {
+		return "", err
+	}
+	// Label the mission's own block so that, on a phone, it is obvious which
+	// pane runs the mission (#30). Best effort: the mission works unlabelled.
+	label := sanitizeLabel("Mission Claude " + windowName)
+	if _, err := b.rex("block", "rename", "-s", b.poolSessionName, blockID, "--", label); err != nil {
+		b.logger.Printf("rex: cannot label block '%v' '%v': %v", blockID, label, err)
+	}
+	return blockID, nil
 }
 
 // DestroyWindow closes the window containing the block.

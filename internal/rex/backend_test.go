@@ -67,8 +67,44 @@ func TestCreatePoolWindowArgs(t *testing.T) {
 		t.Errorf("got block id %q", id)
 	}
 	want := []string{"--autostart=false", "window", "new", "-s", "pool", "mission-1", "--focus=false", "--json", "--", "sh", "-c", "echo hi; sleep 1"}
-	if len(f.calls) != 2 || !reflect.DeepEqual(f.calls[1], want) {
+	if len(f.calls) < 2 || !reflect.DeepEqual(f.calls[1], want) {
 		t.Errorf("argv = %v, want %v", f.calls, want)
+	}
+}
+
+const missionBlockWindowNewKey = "--autostart=false window new -s pool mission-1 --focus=false --json -- sh -c true"
+const missionBlockRenameKey = "--autostart=false block rename -s pool block:01a26bf5-6c09-7363-9ffd-6c61d6baf44e -- Mission Claude mission-1"
+
+func TestCreatePoolWindowLabelsTheBlock(t *testing.T) {
+	f := &fakeRex{answers: map[string][]byte{
+		"--autostart=false ls --json": []byte(`{"sessions":[{"session_id":"session:p","label":"pool"}]}`),
+		missionBlockWindowNewKey:      fixture(t, "window-new.json"),
+		missionBlockRenameKey:         nil,
+	}}
+	id, err := newTestBackend(f).CreatePoolWindow("mission-1", "true")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id != "block:01a26bf5-6c09-7363-9ffd-6c61d6baf44e" {
+		t.Errorf("got block id %q", id)
+	}
+	if len(f.calls) != 3 || strings.Join(f.calls[2], " ") != missionBlockRenameKey {
+		t.Errorf("calls = %v, want the rename last", f.calls)
+	}
+}
+
+func TestCreatePoolWindowSurvivesRenameFailure(t *testing.T) {
+	// The rename answer is missing, so the fake errors on it.
+	f := &fakeRex{answers: map[string][]byte{
+		"--autostart=false ls --json": []byte(`{"sessions":[{"session_id":"session:p","label":"pool"}]}`),
+		missionBlockWindowNewKey:      fixture(t, "window-new.json"),
+	}}
+	id, err := newTestBackend(f).CreatePoolWindow("mission-1", "true")
+	if err != nil {
+		t.Fatalf("a rename failure must not fail the window: %v", err)
+	}
+	if id != "block:01a26bf5-6c09-7363-9ffd-6c61d6baf44e" {
+		t.Errorf("got block id %q", id)
 	}
 }
 
@@ -203,8 +239,8 @@ func TestCreatePoolWindowEnsuresPoolFirst(t *testing.T) {
 	for _, c := range f.calls {
 		seq = append(seq, c[1])
 	}
-	if !reflect.DeepEqual(seq, []string{"ls", "new", "window"}) {
-		t.Errorf("call order = %v, want [ls new window]", seq)
+	if !reflect.DeepEqual(seq, []string{"ls", "new", "window", "block"}) {
+		t.Errorf("call order = %v, want [ls new window block]", seq)
 	}
 }
 
