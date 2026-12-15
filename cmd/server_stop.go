@@ -27,23 +27,25 @@ func runServerStop(cmd *cobra.Command, args []string) error {
 		return stacktrace.Propagate(err, "failed to get agenc directory path")
 	}
 
-	// Stopping never runs setup: it only needs the PID path, and setup would
-	// create the directory or prompt (or refuse, without a TTY). A server whose
-	// directory was deleted under it is still swept, because StopServer copes
-	// with a missing PID file.
+	// Stopping never runs setup: it only needs the PID and lock paths, and
+	// setup would create the directory or prompt (or refuse, without a TTY).
+	// A server whose directory was deleted under it cannot be found: its lock
+	// file has no path any more, and the sweep only ever stops servers holding
+	// this directory's lock, never another directory's (issue #73).
 	_, statErr := os.Stat(agencDirpath)
 	dirMissing := os.IsNotExist(statErr)
 
 	pidFilepath := config.GetServerPIDFilepath(agencDirpath)
+	lockFilepath := config.GetServerLockFilepath(agencDirpath)
 
 	// Always run StopServer — it handles missing/stale PID files gracefully
-	// and sweeps for orphaned server processes regardless.
-	if err := server.StopServer(pidFilepath); err != nil {
+	// and sweeps for this directory's other server processes regardless.
+	if err := server.StopServer(pidFilepath, lockFilepath); err != nil {
 		return err
 	}
 
 	if dirMissing {
-		fmt.Printf("No AgenC directory at %s; stopped any other server started from this agenc binary.\n", agencDirpath)
+		fmt.Printf("No AgenC directory at %s; nothing to stop.\n", agencDirpath)
 		return nil
 	}
 

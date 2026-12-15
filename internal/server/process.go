@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -144,9 +143,10 @@ func IsRunning(pidFilepath string) bool {
 }
 
 // StopServer sends SIGTERM to the server process from the PID file, then sweeps
-// for any orphaned server processes and kills those too. Tolerant of missing or
-// stale PID files — the orphan sweep runs regardless.
-func StopServer(pidFilepath string) error {
+// for any other server of the same AgenC directory — a process holding
+// lockFilepath whose command line is a `server run` — and kills those too.
+// Tolerant of missing or stale PID files: the sweep runs regardless.
+func StopServer(pidFilepath string, lockFilepath string) error {
 	killedPIDs := map[int]bool{os.Getpid(): true}
 
 	pid, _ := ReadPID(pidFilepath)
@@ -157,12 +157,13 @@ func StopServer(pidFilepath string) error {
 
 	_ = os.Remove(pidFilepath)
 
-	// Sweep for orphaned server processes launched from THIS installation's
-	// binary. Scoping by executable path is critical: a system-wide sweep
-	// would also kill agenc servers from unrelated installations (e.g. a
-	// `make e2e` teardown nuking the user's production server).
-	executableFilepath, _ := os.Executable()
-	orphans := findOrphanServerPIDs(executableFilepath, killedPIDs)
+	// Sweep for servers of THIS directory that the PID file does not name
+	// (e.g. ForkServer overwrote it with a child that then lost the lock).
+	// Scoping by the directory's lock file is critical: every server holds
+	// its own directory's lock for its whole life, so the sweep can never
+	// reach another directory's server, even one run from the same binary
+	// (issue #73).
+	orphans := findOrphanServerPIDs(lockFilepath, killedPIDs)
 	for _, orphanPID := range orphans {
 		killProcess(orphanPID)
 	}
@@ -191,41 +192,49 @@ func killProcess(pid int) {
 	_ = process.Signal(syscall.SIGKILL)
 }
 
-// findOrphanServerPIDs finds running `<executableFilepath> server run`
-// processes, excluding the given set of PIDs. The pattern is anchored to the
-// exact binary path so a sweep from one installation never kills servers from
-// another (the unscoped pattern "agenc server run" used to make `make e2e`
-// teardown nuke the user's production server).
+// findOrphanServerPIDs finds the processes that have lockFilepath open (via
+// `lsof -t`) and whose command line contains " server run", excluding the
+// given set of PIDs. A server holds an exclusive flock on its directory's lock
+// file for its whole life and nothing else opens that file, so this finds
+// exactly this directory's servers and never another directory's, even when
+// both run from the same binary (issue #73).
 //
-// Returns nil (not an error) if executableFilepath is empty, if pgrep is
-// unavailable, or if there are no matches.
-func findOrphanServerPIDs(executableFilepath string, excludePIDs map[int]bool) []int {
-	if executableFilepath == "" {
-		// Refuse to fall back to an unscoped sweep — losing scope would
-		// reintroduce the cross-installation kill bug.
+// Returns nil (not an error) if lockFilepath is empty, if lsof is unavailable
+// or fails, or if nothing holds the file: no sweep is always safe, a wrong
+// sweep is the bug.
+func findOrphanServerPIDs(lockFilepath string, excludePIDs map[int]bool) []int {
+	if lockFilepath == "" {
 		return nil
 	}
-	pattern := "^" + regexp.QuoteMeta(executableFilepath) + " server run"
-	cmd := exec.Command("pgrep", "-f", pattern)
-	output, err := cmd.Output()
+	output, err := exec.Command("lsof", "-t", "--", lockFilepath).Output() //nolint:gosec // G204: fixed program, path argument
 	if err != nil {
-		return nil // pgrep returns exit 1 when no matches
+		return nil // lsof exits 1 when no process has the file open
 	}
 
 	var result []int
 	for _, line := range strings.Split(strings.TrimSpace(string(output)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
+		pid, err := strconv.Atoi(strings.TrimSpace(line))
+		if err != nil || pid <= 0 || excludePIDs[pid] {
 			continue
 		}
-		pid, err := strconv.Atoi(line)
-		if err != nil || pid <= 0 || excludePIDs[pid] {
+		if !isServerRunProcess(pid) {
 			continue
 		}
 		result = append(result, pid)
 	}
 
 	return result
+}
+
+// isServerRunProcess reports whether the process's command line contains
+// " server run". Holding the lock file is not enough on its own: only a
+// server process is a sweep target.
+func isServerRunProcess(pid int) bool {
+	output, err := exec.Command("ps", "-o", "command=", "-p", strconv.Itoa(pid)).Output() //nolint:gosec // G204: fixed program, numeric argument
+	if err != nil {
+		return false
+	}
+	return strings.Contains(string(output), " server run")
 }
 
 // WaitForReady polls the server's /health endpoint on the given unix socket

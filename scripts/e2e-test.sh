@@ -4418,6 +4418,69 @@ tmux_in_guard_universe kill-server >/dev/null 2>&1 || true
 rm -rf "${tmux_guard_socket_dirpath}"
 
 echo ""
+echo "--- server stop stops only its own directory's server (#73) ---"
+
+# `server stop` used to sweep every `server run` process started from the same
+# binary, so stopping a scratch directory's server also killed every other
+# directory's server (under Homebrew, the user's real one). The sweep is now
+# scoped to processes holding this directory's server lock. Two servers from
+# the same binary: the test environment's and a scratch directory's. Stopping
+# the scratch one must leave the test environment's running.
+stopscope_tmux_dirpath="$(mktemp -d /tmp/agenc-e2e-sstmux.XXXXXX)"
+stopscope_dirpath="$(mktemp -d /tmp/agenc-e2e-stopscope.XXXXXX)"
+
+env -u TMUX TMUX_TMPDIR="${stopscope_tmux_dirpath}" \
+    "${agenc_test}" server start >/dev/null 2>&1 || true
+stopscope_test_env_pid="$(cat "${test_env_dirpath}/server/server.pid" 2>/dev/null || true)"
+
+env -u TMUX TMUX_TMPDIR="${stopscope_tmux_dirpath}" \
+    AGENC_DIRPATH="${stopscope_dirpath}" AGENC_TEST_ENV=1 AGENC_SKIP_SETUP=1 \
+    CLAUDE_CONFIG_DIR="${stopscope_dirpath}/claude-config" \
+    "${repo_dirpath}/_build/agenc" server start </dev/null >/dev/null 2>&1 || true
+stopscope_scratch_pid="$(cat "${stopscope_dirpath}/server/server.pid" 2>/dev/null || true)"
+
+if [ -z "${stopscope_test_env_pid}" ] || ! kill -0 "${stopscope_test_env_pid}" 2>/dev/null \
+    || [ -z "${stopscope_scratch_pid}" ] || ! kill -0 "${stopscope_scratch_pid}" 2>/dev/null; then
+    for stopscope_name in "scratch dir's server stop stops its server" "it leaves the test env's server running"; do
+        total=$((total + 1))
+        printf "  %-50s " "${stopscope_name}..."
+        echo "FAIL (a server never started: test-env pid=${stopscope_test_env_pid:-none}, scratch pid=${stopscope_scratch_pid:-none})"
+        failed=$((failed + 1))
+    done
+else
+    env -u TMUX TMUX_TMPDIR="${stopscope_tmux_dirpath}" \
+        AGENC_DIRPATH="${stopscope_dirpath}" AGENC_TEST_ENV=1 \
+        CLAUDE_CONFIG_DIR="${stopscope_dirpath}/claude-config" \
+        "${repo_dirpath}/_build/agenc" server stop </dev/null >/dev/null 2>&1 || true
+
+    # Positive control: the stop did reach its own server.
+    total=$((total + 1))
+    printf "  %-50s " "scratch dir's server stop stops its server..."
+    if wait_for_pid_exit "${stopscope_scratch_pid}" 20; then
+        echo "PASS"
+        passed=$((passed + 1))
+    else
+        echo "FAIL (scratch server ${stopscope_scratch_pid} still running)"
+        failed=$((failed + 1))
+        kill "${stopscope_scratch_pid}" 2>/dev/null || true
+    fi
+
+    total=$((total + 1))
+    printf "  %-50s " "it leaves the test env's server running..."
+    if kill -0 "${stopscope_test_env_pid}" 2>/dev/null; then
+        echo "PASS"
+        passed=$((passed + 1))
+    else
+        echo "FAIL (test env server ${stopscope_test_env_pid} was killed by the scratch dir's server stop)"
+        failed=$((failed + 1))
+    fi
+fi
+
+"${agenc_test}" server stop >/dev/null 2>&1 || true
+remove_dirpath_under_live_writer "${stopscope_dirpath}"
+remove_dirpath_under_live_writer "${stopscope_tmux_dirpath}"
+
+echo ""
 echo "--- Non-interactive setup (AGENC_SKIP_SETUP, server stop on a missing directory) ---"
 
 # Scripted and agent-driven setups of a fresh directory have no TTY and no
@@ -4425,9 +4488,8 @@ echo "--- Non-interactive setup (AGENC_SKIP_SETUP, server stop on a missing dire
 # `server stop` must never run setup (or create the directory) at all.
 #
 # Each command runs against its own throwaway directory with stdin from
-# /dev/null, so nothing can answer a prompt. This section sits last on purpose:
-# `server stop` sweeps every server started from the same binary, which includes
-# this suite's own test server, and nothing after it needs that server.
+# /dev/null, so nothing can answer a prompt. Each `server stop` here touches
+# only its own directory's server (see the #73 section above).
 noninteractive_root_dirpath="$(mktemp -d /tmp/agenc-e2e-noninteractive.XXXXXX)"
 noninteractive_tmux_dirpath="$(mktemp -d /tmp/agenc-e2e-nitmux.XXXXXX)"
 
@@ -4445,7 +4507,7 @@ agenc_in_fresh_dir() {
 # 1. server stop on a missing directory: exits 0, says so, creates nothing.
 noninteractive_missing_dirpath="${noninteractive_root_dirpath}/missing"
 run_test_output_contains "server stop on a missing dir says there is nothing to stop" \
-    "No AgenC directory at ${noninteractive_missing_dirpath}; stopped any other server started from this agenc binary" \
+    "No AgenC directory at ${noninteractive_missing_dirpath}; nothing to stop" \
     agenc_in_fresh_dir "${noninteractive_missing_dirpath}" server stop
 
 total=$((total + 1))

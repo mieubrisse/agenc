@@ -85,7 +85,9 @@ func stopStaleDaemon(agencDirpath string) {
 	}
 
 	// Reuse StopServer — it works with any PID file (SIGTERM → poll → SIGKILL).
-	_ = server.StopServer(daemonPIDFilepath)
+	// No lock file, so no sweep: this runs while the directory's server is
+	// up, and sweeping the server lock here would kill that server.
+	_ = server.StopServer(daemonPIDFilepath, "")
 }
 
 // cleanupDaemonDir removes the legacy daemon/ directory from the agenc root.
