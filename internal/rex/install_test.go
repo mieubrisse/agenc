@@ -1080,3 +1080,46 @@ func TestRexUninjectKeepsEverythingButOursInANonEmptyDir(t *testing.T) {
 		t.Error("removed something that was not AgenC's, or left agenc.lua")
 	}
 }
+
+func TestDescribeBindings(t *testing.T) {
+	got := describeBindings([]LuaBinding{{RexKey: "ctrl+y"}, {RexKey: "ctrl+p", Command: "sideShell"}})
+	want := []string{"  ctrl+y  opens the AgenC command palette", "  ctrl+p  runs the sideShell palette command"}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") || len(got) != len(want) {
+		t.Errorf("describeBindings = %q, want %q", got, want)
+	}
+	if got := describeBindings(nil); got == nil || len(got) != 0 {
+		t.Errorf("describeBindings(nil) = %#v, want an empty non-nil slice", got)
+	}
+}
+
+func TestInjectListsEveryKeyItBinds(t *testing.T) {
+	t.Setenv(config.TestEnvVar, "1")
+	agencDirpath := t.TempDir()
+	initPath := filepath.Join(agencDirpath, "rex", "init.lua")
+	bindings, _, err := luaBindings(agencDirpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(bindings) == 0 {
+		t.Fatal("default config produced no bindings; the test would inspect nothing")
+	}
+	const warning = "These keys now run AgenC in every Rex terminal, not only AgenC's, so they no longer reach the program running there (for example a shell's Ctrl+P and Ctrl+N history keys):"
+	f := &fakeConfigTool{checkOut: cleanCheck}
+	for _, run := range []string{"first run", "already up to date"} {
+		var out bytes.Buffer
+		if err := Inject(&out, initPath, agencDirpath, f.tool()); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "\x1b") {
+			t.Errorf("%s: output carries an ANSI escape: %q", run, out.String())
+		}
+		if !strings.Contains(out.String(), warning) {
+			t.Errorf("%s: no warning in:\n%s", run, out.String())
+		}
+		for _, line := range describeBindings(bindings) {
+			if !strings.Contains(out.String(), line+"\n") {
+				t.Errorf("%s: no line %q in:\n%s", run, line, out.String())
+			}
+		}
+	}
+}

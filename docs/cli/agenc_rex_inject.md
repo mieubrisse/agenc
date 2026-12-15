@@ -15,6 +15,8 @@ REX_CONFIG when set, otherwise $XDG_CONFIG_HOME/rex/init.lua, otherwise
 The keys come from paletteTmuxKeybinding and each palette command's
 tmuxKeybinding, translated to Rex key names. A key Rex cannot bind, or a
 command that cannot run under Rex, is skipped and the reason printed.
+Rex bindings apply in every Rex terminal, not only AgenC's, so inject lists
+each key it binds and those keys stop reaching the program running there.
 
 After writing, inject runs "rex config check" on init.lua. If the check
 reports an error, both files are put back as they were and Rex is not

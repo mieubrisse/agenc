@@ -20,6 +20,18 @@ Using it
 
 `ctrl-y` opens the command palette, as it does in tmux. On the iPhone, open Rex's own command palette and choose "AgenC: Command Palette".
 
+Rex applies these keys in every Rex terminal, not only AgenC's, so they stop reaching the program running there. `agenc rex inject` lists each key it binds. The defaults are:
+
+- `ctrl-y` opens the command palette
+- `ctrl-n` shows notifications
+- `ctrl-m` attaches a mission
+- `ctrl-i` detaches the mission
+- `ctrl-p` opens a side shell
+- `ctrl-'` opens a draft
+- `ctrl-.` renames the session
+
+This takes over a shell's `ctrl-p` and `ctrl-n` history keys and `ctrl-y` (yank). To change a key, set `tmuxKeybinding` on that palette command, or `paletteTmuxKeybinding` for the palette; to give them all back, run `agenc rex uninject`.
+
 A Rex tab's title starts with the mission's state:
 
 - 🔴 Claude needs you

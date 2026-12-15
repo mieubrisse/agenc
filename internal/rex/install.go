@@ -710,6 +710,19 @@ func parseLuaString(s string) (val, rest string, ok bool) {
 	return "", "", false
 }
 
+// describeBindings is one line per binding, in order, saying what its key does.
+func describeBindings(bindings []LuaBinding) []string {
+	lines := make([]string, 0, len(bindings))
+	for _, b := range bindings {
+		if b.Command == "" {
+			lines = append(lines, fmt.Sprintf("  %s  opens the AgenC command palette", b.RexKey))
+		} else {
+			lines = append(lines, fmt.Sprintf("  %s  runs the %s palette command", b.RexKey, b.Command))
+		}
+	}
+	return lines
+}
+
 // Inject installs agenc.lua and the marker block, checks them, and outside
 // the test environment reloads Rex and confirms through rex keymap that the
 // server picked them up. Progress goes to w.
@@ -733,6 +746,12 @@ func Inject(w io.Writer, initPath, agencDirpath string, tool ConfigTool) error {
 		fmt.Fprintf(w, "Wrote %s (%d bindings)\n", luaPath, len(p.Bindings))
 	} else {
 		fmt.Fprintf(w, "%s is already up to date (%d bindings)\n", luaPath, len(p.Bindings))
+	}
+	if len(p.Bindings) > 0 {
+		fmt.Fprintln(w, "These keys now run AgenC in every Rex terminal, not only AgenC's, so they no longer reach the program running there (for example a shell's Ctrl+P and Ctrl+N history keys):")
+		for _, line := range describeBindings(p.Bindings) {
+			fmt.Fprintln(w, line)
+		}
 	}
 	switch {
 	case res.CreatedInit:
