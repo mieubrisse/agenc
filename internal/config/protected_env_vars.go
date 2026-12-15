@@ -156,6 +156,7 @@ var ProtectedEnvVars = []string{
 	MissionUUIDEnvVar,
 	MissionSourceEnvVar,
 	MissionSourceMetadataEnvVar,
+	SkipSetupEnvVar,
 	agencDirpathEnvVar,
 	TestEnvVar,
 	CallingMissionUUIDEnvVar,

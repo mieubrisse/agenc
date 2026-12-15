@@ -50,6 +50,7 @@ const (
 	// opens it, and the Adjutant files user feedback against it.
 	AgencGitHubRepo             = "swade1987/agenc"
 	MissionUUIDEnvVar           = "AGENC_MISSION_UUID"
+	SkipSetupEnvVar             = "AGENC_SKIP_SETUP"
 	MissionSourceEnvVar         = "AGENC_MISSION_SOURCE"
 	MissionSourceMetadataEnvVar = "AGENC_MISSION_SOURCE_METADATA"
 	AdjutantMarkerFilename      = ".adjutant"

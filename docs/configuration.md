@@ -269,3 +269,5 @@ Do you have an existing agenc config repo to clone? [y/N]
 ```
 
 Answering **yes** lets you provide a repo reference (`owner/repo`, `github.com/owner/repo`, or a GitHub URL), which agenc clones into `$AGENC_DIRPATH/config/`. This lets you restore your agenc configuration on a new machine or share it across machines. Answering **no** (or running non-interactively) proceeds with the default empty config.
+
+To skip setup entirely, for scripts and agents that set up a fresh directory, set `AGENC_SKIP_SETUP=1`. Commands then run without a config repo and without prompting or checking authentication. Without a TTY and without this variable, commands fail with an error that names it. Only the exact value `1` counts. `agenc server stop` never runs setup, and on a missing `$AGENC_DIRPATH` it creates nothing and exits 0. Connecting a config repo later with `agenc config init` moves the existing `config/` directory aside, clones the repo in its place and deletes the old directory once the clone succeeds, so values set while running without a config repo are not carried over.

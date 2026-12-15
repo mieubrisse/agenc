@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 
+	"github.com/mieubrisse/stacktrace"
 	"github.com/spf13/cobra"
 
 	"github.com/odyssey/agenc/internal/config"
@@ -20,12 +22,17 @@ func init() {
 }
 
 func runServerStop(cmd *cobra.Command, args []string) error {
-	// Use ensureConfigured directly — skip the version check since
-	// we're about to stop the server anyway.
-	agencDirpath, err := ensureConfigured()
+	agencDirpath, err := config.GetAgencDirpath()
 	if err != nil {
-		return err
+		return stacktrace.Propagate(err, "failed to get agenc directory path")
 	}
+
+	// Stopping never runs setup: it only needs the PID path, and setup would
+	// create the directory or prompt (or refuse, without a TTY). A server whose
+	// directory was deleted under it is still swept, because StopServer copes
+	// with a missing PID file.
+	_, statErr := os.Stat(agencDirpath)
+	dirMissing := os.IsNotExist(statErr)
 
 	pidFilepath := config.GetServerPIDFilepath(agencDirpath)
 
@@ -33,6 +40,11 @@ func runServerStop(cmd *cobra.Command, args []string) error {
 	// and sweeps for orphaned server processes regardless.
 	if err := server.StopServer(pidFilepath); err != nil {
 		return err
+	}
+
+	if dirMissing {
+		fmt.Printf("No AgenC directory at %s; stopped any other server started from this agenc binary.\n", agencDirpath)
+		return nil
 	}
 
 	fmt.Println("Server stopped.")

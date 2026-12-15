@@ -45,6 +45,9 @@ func runConfigInit(cmd *cobra.Command, args []string) error {
 
 	// Always print summary (the only difference from auto-onboarding)
 	configIsGitRepo := isGitRepo(config.GetConfigDirpath(dirpath))
+	if !configIsGitRepo && shouldSkipSetup(os.Getenv) {
+		fmt.Printf("Setup skipped because %s=1 is set; no config repo is connected.\n", config.SkipSetupEnvVar)
+	}
 	fmt.Println()
 	printConfigSummary(dirpath, configIsGitRepo)
 	return nil
@@ -55,6 +58,7 @@ func runConfigInit(cmd *cobra.Command, args []string) error {
 // structure, and verifies all required config is present.
 //
 // If config is incomplete:
+//   - AGENC_SKIP_SETUP=1: returns the directory without prompting
 //   - TTY available: runs the interactive setup wizard
 //   - No TTY: returns an error
 //
@@ -81,11 +85,26 @@ func ensureConfigured() (string, error) {
 		return dirpath, nil // Already configured
 	}
 
+	// Scripts and agents set up a fresh directory with no TTY and no config
+	// repo to offer; they opt out of the wizard and its auth check explicitly.
+	// Commands read and write config.yml, so the directory and its seed file
+	// must exist, but it deliberately stays a plain directory rather than a git
+	// repo, so a later interactive 'config init' can still offer a real one.
+	if shouldSkipSetup(os.Getenv) {
+		if err := os.MkdirAll(configDirpath, 0755); err != nil {
+			return "", stacktrace.Propagate(err, "failed to create config directory")
+		}
+		if err := config.EnsureConfigFile(dirpath); err != nil {
+			return "", stacktrace.Propagate(err, "failed to seed config file")
+		}
+		return dirpath, nil
+	}
+
 	// Config incomplete — need TTY for interactive setup
 	if !isatty.IsTerminal(os.Stdin.Fd()) {
 		return "", stacktrace.NewError(
-			"configuration is incomplete; run '%s %s %s' interactively",
-			agencCmdStr, configCmdStr, initCmdStr,
+			"configuration is incomplete; run '%s %s %s' interactively, or set %s=1 to continue without a config repo",
+			agencCmdStr, configCmdStr, initCmdStr, config.SkipSetupEnvVar,
 		)
 	}
 
@@ -111,6 +130,12 @@ func ensureConfigured() (string, error) {
 	}
 
 	return dirpath, nil
+}
+
+// shouldSkipSetup reports whether the caller opted out of first-run setup.
+// Only the exact value "1" counts; anything else behaves as unset.
+func shouldSkipSetup(getenv func(string) string) bool {
+	return getenv(config.SkipSetupEnvVar) == "1"
 }
 
 // isGitRepo returns true if the directory contains a .git directory or file.
