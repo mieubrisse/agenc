@@ -414,7 +414,7 @@ Directory Structure
 │   ├── server/                   # HTTP API server (unix socket)
 │   ├── tmux/                     # Tmux keybindings generation
 │   ├── terminal/                 # Terminal backend interface and in-memory fake
-│   ├── rex/                      # Rex terminal backend: backend.go (CLI-driven lifecycle and queries), keys.go (send-keys names), keybindings.go (agenc.lua generator), dispatch.go (palette command plans and the Rex calls they make), install.go (installing and removing agenc.lua and the init.lua block), testdata/ (captured server output fixtures, agenc.lua golden)
+│   ├── rex/                      # Rex terminal backend: backend.go (CLI-driven lifecycle and queries), keys.go (send-keys names), keybindings.go (agenc.lua generator), dispatch.go (palette command plans and the Rex calls they make), install.go (installing and removing agenc.lua and the init.lua block), run.go (the one runner every rex CLI call goes through, with a 30-second deadline), testdata/ (captured server output fixtures, agenc.lua golden)
 │   ├── wrapper/                  # Claude child process management
 │   ├── history/                  # Prompt extraction from history.jsonl
 │   ├── session/                  # Session name resolution and transcript access

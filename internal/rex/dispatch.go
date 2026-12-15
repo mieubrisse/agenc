@@ -1,10 +1,8 @@
 package rex
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"slices"
 	"sort"
 	"strings"
@@ -112,16 +110,11 @@ type Runner struct {
 	run func(stdin []byte, args ...string) ([]byte, error)
 }
 
-// NewRunner returns a Runner that shells out to rex. Runner.rex adds the
+// NewRunner returns a Runner that shells out to rex, each call bounded by
+// rexCallTimeout. Runner.rex adds the
 // leading --autostart=false, so AgenC never starts a Rex server.
 func NewRunner() Runner {
-	return Runner{run: func(stdin []byte, args ...string) ([]byte, error) {
-		cmd := exec.Command("rex", args...)
-		if stdin != nil {
-			cmd.Stdin = bytes.NewReader(stdin)
-		}
-		return outputWithStderr(cmd)
-	}}
+	return Runner{run: runRex}
 }
 
 // rex prefixes --autostart=false so a Runner built around a fake run function

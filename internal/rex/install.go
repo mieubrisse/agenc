@@ -423,7 +423,7 @@ type ConfigTool struct {
 }
 
 // NewConfigTool runs the rex on PATH, always with --autostart=false, so AgenC
-// never starts a Rex server.
+// never starts a Rex server. Each call is bounded by rexCallTimeout.
 func NewConfigTool() ConfigTool {
 	return ConfigTool{
 		Available: func() bool {
@@ -431,7 +431,7 @@ func NewConfigTool() ConfigTool {
 			return err == nil
 		},
 		Run: func(args ...string) ([]byte, error) {
-			return outputWithStderr(exec.Command("rex", append([]string{"--autostart=false"}, args...)...))
+			return runRex(nil, append([]string{"--autostart=false"}, args...)...)
 		},
 	}
 }

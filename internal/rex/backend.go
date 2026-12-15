@@ -5,10 +5,8 @@
 package rex
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
-	"os/exec"
 	"sort"
 	"strconv"
 	"strings"
@@ -26,10 +24,11 @@ type Backend struct {
 	logger          interface{ Printf(string, ...any) }
 
 	// run executes rex and returns stdout only; a failure's error carries
-	// rex's stderr. Tests replace it.
+	// rex's stderr. The call is bounded by rexCallTimeout. Tests replace it.
 	run func(args ...string) ([]byte, error)
 
-	// runStdin is run with data on rex's stdin. Tests replace it.
+	// runStdin is run with data on rex's stdin, under the same deadline. Tests
+	// replace it.
 	runStdin func(stdin []byte, args ...string) ([]byte, error)
 
 	// ensureMu serialises EnsureSession's check-then-create, which concurrent
@@ -43,27 +42,12 @@ func NewBackend(poolSessionName string, logger interface{ Printf(string, ...any)
 		poolSessionName: poolSessionName,
 		logger:          logger,
 		run: func(args ...string) ([]byte, error) {
-			return outputWithStderr(exec.Command("rex", args...))
+			return runRex(nil, args...)
 		},
 		runStdin: func(stdin []byte, args ...string) ([]byte, error) {
-			cmd := exec.Command("rex", args...)
-			cmd.Stdin = bytes.NewReader(stdin)
-			return outputWithStderr(cmd)
+			return runRex(stdin, args...)
 		},
 	}
-}
-
-// outputWithStderr runs cmd and returns its stdout. On a non-zero exit the
-// returned error includes the trimmed stderr, which is where rex says why it
-// failed; exec's own error would read only "exit status 1".
-func outputWithStderr(cmd *exec.Cmd) ([]byte, error) {
-	out, err := cmd.Output()
-	if exitErr, ok := err.(*exec.ExitError); ok {
-		if stderr := strings.TrimSpace(string(exitErr.Stderr)); stderr != "" {
-			return out, fmt.Errorf("%w: %s", err, stderr)
-		}
-	}
-	return out, err
 }
 
 func (b *Backend) Name() string { return "rex" }
