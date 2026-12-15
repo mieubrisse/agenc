@@ -153,6 +153,8 @@ Use this hash to identify your test environment's tmux sessions (`agenc-HASH-poo
 
 E2E tests live in `scripts/e2e-test.sh` and run via `make e2e`. The `make e2e` target builds the binary, creates the test environment, runs the test script, and tears everything down — including stopping the server.
 
+`make e2e` runs the suite through `scripts/e2e-env.sh`, which unsets inherited `AGENC_*`, `TMUX`, `TMUX_PANE` and `REX_BLOCK` variables, hides `rex` from `PATH` unless `E2E_REX_LIVE=1`, and takes a per-checkout lock so two runs cannot share one test environment; `scripts/e2e-env-test.sh` pins that behaviour. Do not run `make e2e-unsandboxed` or the `scripts/e2e-*test.sh` scripts directly from a mission or a shell with Rex installed.
+
 **E2E testing is mandatory for behavioral changes.** When your change affects CLI commands, server endpoints, or any user-visible behavior, you must:
 
 1. **Write E2E tests** for the new or changed behavior in `scripts/e2e-test.sh`

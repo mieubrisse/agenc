@@ -222,7 +222,16 @@ test: genprime
 	@go test -race -cover ./...
 	@echo "✓ Tests passed"
 
-e2e: bin test-env
+# The suite runs through scripts/e2e-env.sh, which unsets inherited AGENC_*,
+# TMUX and REX_BLOCK variables, hides `rex` from PATH (opt in with E2E_REX_LIVE=1) and
+# holds a per-checkout lock, so the result does not depend on the caller's
+# shell. The lock sits beside the test environment, in the same per-checkout
+# directory. Do not run e2e-unsandboxed directly: it inherits the raw environment.
+e2e:
+	@scripts/e2e-env-test.sh
+	@E2E_LOCK_DIRPATH="$(dir $(TEST_ENV_PHYS_DIR))e2e.lock" scripts/e2e-env.sh $(MAKE) --no-print-directory e2e-unsandboxed
+
+e2e-unsandboxed: bin test-env
 	@scripts/e2e-test.sh; rc=$$?; scripts/e2e-palette-test.sh || rc=1; $(MAKE) test-env-clean; exit $$rc
 
 # Drives the tmux palette on a private tmux server; needs tmux >= 3.3, fzf and sqlite3.
