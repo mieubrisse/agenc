@@ -1,5 +1,30 @@
 # Changelog
 
+## [0.18.0](https://github.com/swade1987/agenc/compare/v0.17.0...v0.18.0) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* **cli:** read send-keys stdin only with no keys or at - ([#84](https://github.com/swade1987/agenc/issues/84))
+
+### Features
+
+* **rex:** have agenc rex inject list the keys it takes over ([#70](https://github.com/swade1987/agenc/issues/70)) ([0ef1f40](https://github.com/swade1987/agenc/commit/0ef1f40bc19460e00ac4f63f37d4f713be0d4dbc))
+* **rex:** label the mission's Claude block ([#85](https://github.com/swade1987/agenc/issues/85)) ([c485153](https://github.com/swade1987/agenc/commit/c485153c8ffb16dfaa02618348dac113ef2e3c3f))
+
+
+### Bug Fixes
+
+* **cli:** act on every mission ID given to mission stop, archive and rm ([#82](https://github.com/swade1987/agenc/issues/82)) ([7707ced](https://github.com/swade1987/agenc/commit/7707ced91ecb0b98bd72c09d8cb47bd8f36e796f))
+* **cli:** let setup be skipped with AGENC_SKIP_SETUP and keep server stop from running it ([#74](https://github.com/swade1987/agenc/issues/74)) ([54adb75](https://github.com/swade1987/agenc/commit/54adb75655273ae91fbde50ea429ea06d09cc10c))
+* **cli:** read send-keys stdin only with no keys or at - ([#84](https://github.com/swade1987/agenc/issues/84)) ([36d51cf](https://github.com/swade1987/agenc/commit/36d51cf21c7d8323edca8b7bddd9ccfd5e3f30b0))
+* **hooks:** let the pre-commit hook read the index git is committing ([#80](https://github.com/swade1987/agenc/issues/80)) ([a19f5bd](https://github.com/swade1987/agenc/commit/a19f5bd3186e08cea2c6f26a6fc0d4f567aa5a49))
+* **palette:** describe builtins in words true under tmux and Rex ([#69](https://github.com/swade1987/agenc/issues/69)) ([2b833fd](https://github.com/swade1987/agenc/commit/2b833fdfead102b0388598c8161c7e3078a3f0f4))
+* **rex:** bound every rex CLI call with a 30-second deadline ([#68](https://github.com/swade1987/agenc/issues/68)) ([ac81586](https://github.com/swade1987/agenc/commit/ac8158699e3771dcf5b7c16aff5003da9923bd54))
+* **rex:** open the user's EDITOR in Side Draft under Rex ([#81](https://github.com/swade1987/agenc/issues/81)) ([0dfc514](https://github.com/swade1987/agenc/commit/0dfc514922c8afc2843cab6cf111a73770a51aec))
+* **rex:** raise a background palette command's early failure in Rex ([#79](https://github.com/swade1987/agenc/issues/79)) ([e9c3ed3](https://github.com/swade1987/agenc/commit/e9c3ed352dcfcd95515e5ed5d10b48e5093ba68d))
+* **server:** sweep only servers that hold this directory's lock on server stop ([#76](https://github.com/swade1987/agenc/issues/76)) ([9c1b9fc](https://github.com/swade1987/agenc/commit/9c1b9fc79f1f11bcc41a19a7dcd1071fccacc9bb))
+
 ## [0.17.0](https://github.com/swade1987/agenc/compare/v0.16.0...v0.17.0) (2026-12-14)
 
 
