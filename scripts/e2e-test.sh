@@ -1652,6 +1652,45 @@ run_test "claude-update StopFailure without stdin returns immediately" \
     timeout 5 "${agenc_test}" mission send claude-update 00000000-0000-0000-0000-000000000000 StopFailure
 
 echo ""
+echo "--- send-keys reads stdin only when asked (#67) ---"
+
+# send-keys used to read all of a non-terminal stdin before anything else, so a
+# caller whose stdin is a pipe that never closes hung forever even with every
+# key passed as an argument. Keys given and no "-" must never read stdin.
+# The writer holds the pipe open for 30 seconds; the time is measured, so the
+# check fails on the old code (which waits the full 30 seconds). The writer is a
+# process substitution, not the left side of a pipeline, because a pipeline
+# waits for its writer and would put those 30 seconds in the measurement whatever
+# the command did.
+send_keys_started_at="${SECONDS}"
+send_keys_exit=0
+"${agenc_test}" mission send-keys nosuchmission C-m < <(sleep 30) >/dev/null 2>&1 || send_keys_exit=$?
+send_keys_elapsed=$((SECONDS - send_keys_started_at))
+total=$((total + 1))
+printf "  %-50s " "send-keys with keys ignores an idle stdin pipe..."
+if [ "${send_keys_exit}" -ne 0 ] && [ "${send_keys_elapsed}" -lt 15 ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${send_keys_exit}, took ${send_keys_elapsed}s; want non-zero in under 15s)"
+    failed=$((failed + 1))
+fi
+
+# A second "-" is refused before any server contact.
+send_keys_double_dash_output=""
+send_keys_double_dash_exit=0
+send_keys_double_dash_output="$(echo hi | "${agenc_test}" mission send-keys nosuchmission - - 2>&1)" || send_keys_double_dash_exit=$?
+total=$((total + 1))
+printf "  %-50s " "send-keys rejects a double - ..."
+if [ "${send_keys_double_dash_exit}" -ne 0 ] && text_matches "${send_keys_double_dash_output}" -F -- "more than one"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${send_keys_double_dash_exit}, output: ${send_keys_double_dash_output})"
+    failed=$((failed + 1))
+fi
+
+echo ""
 echo "--- State Y native passthrough ---"
 
 # The State Y flip (agenc-lh8p): a spawned mission runs plain `claude` against

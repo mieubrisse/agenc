@@ -24,7 +24,11 @@ Examples:
   agenc mission send-keys abc123 "hello world" Enter
   agenc mission send-keys abc123 C-c
   echo "fix the bug" | agenc mission send-keys abc123
-  echo "fix the bug" | agenc mission send-keys abc123 Enter
+  echo "fix the bug" | agenc mission send-keys abc123 - Enter
+
+Stdin is read only when no keys are given or at a key that is exactly "-",
+where the piped text takes that key's place. A literal "-" therefore cannot be
+typed as a key.
 
 ```
 agenc mission send-keys <mission-id> [keys...] [flags]

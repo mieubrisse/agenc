@@ -255,7 +255,7 @@ The default keys, the same as under tmux but written the Rex way:
 
 Only `-n` (no prefix) keybindings are installed; a command bound through a tmux key table is not. The builtins Side Shell and Side Draft run natively under Rex. Custom and overridden palette commands whose command text mentions tmux are hidden under Rex, and `exitTmux` has no Rex form; the other custom commands run through `sh -c`. On the iPhone, open Rex's command palette and choose "AgenC: Command Palette" to reach the same AgenC palette. When Rex cannot show its own picker, the palette opens as a floating searchable list that Esc closes.
 
-`agenc mission send-keys` takes the same tmux key names under either backend. Under Rex each name is translated, and a name Rex cannot send (for example `C-'`, `C-.`, `S-a` or `F13`) is refused before anything is sent.
+`agenc mission send-keys` takes the same tmux key names under either backend. Under Rex each name is translated, and a name Rex cannot send (for example `C-'`, `C-.`, `S-a` or `F13`) is refused before anything is sent. It reads stdin only when no keys are given or at a key that is exactly `-`, where the piped text takes that key's place.
 
 **Not working yet under Rex.** Do not promise these:
 
