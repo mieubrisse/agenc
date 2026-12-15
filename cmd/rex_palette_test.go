@@ -240,3 +240,16 @@ func TestPickWithFzfMapsByNameNotTitle(t *testing.T) {
 		t.Errorf("name = %q, want deploy_two", name)
 	}
 }
+
+// TestRexPaletteOpenLayerCarriesEditor: the fzf palette's layer dispatches
+// from its own environment, so the caller's EDITOR must reach it too.
+func TestRexPaletteOpenLayerCarriesEditor(t *testing.T) {
+	h := newRexPaletteHarness(t)
+	h.p.environ = append(h.p.environ, "EDITOR=/opt/ed -s")
+	if err := h.p.open("block:abc", "session:xyz"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.runner.envs[0]["EDITOR"]; got != "/opt/ed -s" {
+		t.Errorf("layer EDITOR = %q, want the caller's", got)
+	}
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -1121,5 +1122,59 @@ func TestInjectListsEveryKeyItBinds(t *testing.T) {
 				t.Errorf("%s: no line %q in:\n%s", run, line, out.String())
 			}
 		}
+	}
+}
+
+func TestLuaParamsCapturesEditor(t *testing.T) {
+	agencDirpath := t.TempDir()
+	t.Setenv("EDITOR", "")
+	p, _, err := luaParams(agencDirpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Editor != "" {
+		t.Errorf("Editor = %q with EDITOR unset", p.Editor)
+	}
+	t.Setenv("EDITOR", "nvim -u NONE")
+	p, _, err = luaParams(agencDirpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Editor != "nvim -u NONE" {
+		t.Errorf("Editor = %q, want the caller's EDITOR", p.Editor)
+	}
+}
+
+func TestPinnedParamsRoundTripsEditor(t *testing.T) {
+	for _, in := range []LuaParams{
+		{AgencPath: "/a/agenc", PATH: "/bin", Editor: `ed -s "x"`},
+		{AgencPath: "/a/agenc", PATH: "/bin", AgencDirpath: "/x/y", TestEnv: true, Editor: "vim"},
+	} {
+		got, ok := pinnedParams(GenerateAgencLua(in))
+		if !ok || !reflect.DeepEqual(got, in) {
+			t.Errorf("pinnedParams = %+v, %v; want %+v", got, ok, in)
+		}
+	}
+	bad := strings.Replace(GenerateAgencLua(LuaParams{AgencPath: "/a/agenc", PATH: "/bin", Editor: "vim"}), `EDITOR = "vim"`, `EDITOR = ""`, 1)
+	if _, ok := pinnedParams(bad); ok {
+		t.Error("pinnedParams accepted an empty EDITOR")
+	}
+}
+
+func TestRefreshKeepsPinnedEditor(t *testing.T) {
+	t.Setenv(config.TestEnvVar, "1")
+	t.Setenv("EDITOR", "someone-elses-editor")
+	agencDirpath := t.TempDir()
+	initPath := filepath.Join(agencDirpath, "init.lua")
+	pinned := LuaParams{AgencPath: "/pinned/agenc", PATH: "/pinned/bin", AgencDirpath: agencDirpath, TestEnv: true, Editor: "pinned-editor -w"}
+	if _, err := Install(initPath, GenerateAgencLua(pinned)); err != nil {
+		t.Fatal(err)
+	}
+	f := &fakeConfigTool{checkOut: cleanCheck}
+	if err := refreshIfInstalled(initPath, agencDirpath, f.tool()); err != nil {
+		t.Fatal(err)
+	}
+	if got := readFile(t, filepath.Join(agencDirpath, "agenc.lua")); !strings.Contains(got, `EDITOR = "pinned-editor -w"}`) {
+		t.Errorf("refresh did not keep the pinned EDITOR:\n%s", got)
 	}
 }

@@ -32,6 +32,8 @@ Rex applies these keys in every Rex terminal, not only AgenC's, so they stop rea
 
 This takes over a shell's `ctrl-p` and `ctrl-n` history keys and `ctrl-y` (yank). To change a key, set `tmuxKeybinding` on that palette command, or `paletteTmuxKeybinding` for the palette; to give them all back, run `agenc rex uninject`.
 
+The draft opens the `EDITOR` that was set when `agenc rex inject` last ran, because a Rex split does not carry your shell's environment. After changing `EDITOR`, run `agenc rex inject` again.
+
 A Rex tab's title starts with the mission's state:
 
 - 🔴 Claude needs you

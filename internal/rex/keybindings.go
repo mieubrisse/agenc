@@ -140,7 +140,11 @@ type LuaParams struct {
 	// TestEnv carries AGENC_TEST_ENV into the actions' environment, so a
 	// command dispatched from Rex in the test environment runs with the
 	// test-env guard.
-	TestEnv  bool
+	TestEnv bool
+	// Editor is the EDITOR of the shell that ran agenc rex inject, empty when
+	// it had none. Side Draft opens it under Rex, whose splits do not carry
+	// the user's EDITOR.
+	Editor   string
 	Bindings []LuaBinding
 }
 
@@ -268,6 +272,9 @@ func GenerateAgencLua(p LuaParams) string {
 	}
 	if p.TestEnv {
 		fmt.Fprintf(&sb, ", %s = %s", config.TestEnvVar, luaString("1"))
+	}
+	if p.Editor != "" {
+		fmt.Fprintf(&sb, ", EDITOR = %s", luaString(p.Editor))
 	}
 	sb.WriteString("}\n")
 	sb.WriteString(agencLuaPrelude)

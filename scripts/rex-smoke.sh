@@ -510,10 +510,34 @@ rex_config_filepath="${test_env_dirpath}/rex/init.lua"
 agenc_lua_filepath="${test_env_dirpath}/rex/agenc.lua"
 keymap_generation() { rexc keymap --json | jq -r '.config.generation'; }
 generation_before="$(keymap_generation)"
-inject_out="$(REX_CONFIG="${rex_config_filepath}" agenct rex inject 2>&1)"
+# A stand-in EDITOR for Side Draft (section 7b). Inject runs with its
+# directory first on PATH and EDITOR set to its bare name, as a user's shell
+# would have them, so the draft check proves both that EDITOR travels and that
+# its name is resolved against that PATH: a Rex split's login PATH does not
+# hold this directory. It records how it was called, waits for the go file,
+# writes the go file's text into the file it was given, and exits.
+editor_dirpath="$(mkdir -p "${work_dirpath}/editorbin" && cd "${work_dirpath}/editorbin" && pwd -P)"
+editor_filepath="${editor_dirpath}/agenc-smoke-editor"
+cat > "${editor_filepath}" <<'SH'
+#!/bin/sh
+dir="$(cd "$(dirname "$0")" && pwd -P)"
+printf '%s\n' "$0" > "${dir}/argv0"
+printf '%s\n' "$@" > "${dir}/args"
+i=0
+while [ ! -f "${dir}/go" ]; do
+    i=$((i + 1))
+    [ "${i}" -le 600 ] || exit 1
+    sleep 0.1
+done
+for last in "$@"; do :; done
+cat "${dir}/go" > "${last}"
+SH
+chmod +x "${editor_filepath}"
+inject_out="$(PATH="${editor_dirpath}:${PATH}" EDITOR=agenc-smoke-editor REX_CONFIG="${rex_config_filepath}" agenct rex inject 2>&1)"
 check_eq "rex inject into the test env exits 0" "$?" "0"
 check "inject wrote agenc.lua in the test env" text_has "${inject_out}" "${agenc_lua_filepath}"
 check "inject did not reload Rex" text_has "${inject_out}" '^Did not reload Rex: AGENC_TEST_ENV is set'
+check "agenc.lua carries the EDITOR inject ran with" text_has "$(cat "${agenc_lua_filepath}")" '^local env = \{PATH = "'"${editor_dirpath}"':.*, EDITOR = "agenc-smoke-editor"\}$'
 check_eq_nonempty "the Rex server's config generation is unchanged" "$(keymap_generation)" "${generation_before}"
 # agenc_binding_count JSON: how many of a keymap's bindings come from
 # agenc.lua. It fails, printing nothing, unless .bindings is an array, so a
@@ -595,10 +619,10 @@ check_eq_nonempty "the side shell's directory is the mission's agent directory" 
 rexc block close "${side_block}" >/dev/null 2>&1
 
 # draft: a split running agenc mission draft; the saved text is pasted into
-# the mission's block. The split runs through the login shell's environment,
-# whose PATH comes before the one agenc.lua passes, so its editor is the real
-# vim (no EDITOR reaches it). The text goes in with an ex command rather than
-# typed in insert mode, so the user's insert-mode plugins never run.
+# the mission's block. Its editor is the stand-in from 7a, named by the bare
+# EDITOR inject captured. The split's login PATH does not hold the stand-in,
+# so it runs only if dispatch resolved the name to its absolute path.
+check "control: a block's login PATH does not find the stand-in editor" not in_caller editor_path 'command -v agenc-smoke-editor'
 before="$(window_blocks "${window2}")"
 rex_do draft draft "${pane2}"
 check_eq "draft exits 0" "$?" "0"
@@ -606,18 +630,15 @@ wait_until 5 side_appeared
 draft_block="$(new_block "${window2}" "${before}")"
 check "draft made a new block in the mission's window" text_has "${draft_block}" '^block:'
 check_eq "the draft block's process is agenc" "$(block_proc_name "${draft_block}")" "agenc"
-editor_ready() { text_has "$(capture "${draft_block}")" "agenc-draft-${short2}-"; }
-wait_until 5 editor_ready
-check "the draft block opened the editor on this mission's draft file" editor_ready
+editor_ran() { [ -s "${editor_dirpath}/args" ]; }
+wait_until 10 editor_ran
+check_eq_nonempty "the draft ran the stand-in editor by its resolved path" "$(cat "${editor_dirpath}/argv0" 2>/dev/null)" "${editor_filepath}"
+draft_args="$(cat "${editor_dirpath}/args" 2>/dev/null)"
+check "the editor's one argument is this mission's draft file" text_has "${draft_args}" "^/.*/agenc-draft-${short2}-[^/]*\.md$"
+check_eq "the editor was given exactly one argument" "$(printf '%s\n' "${draft_args}" | wc -l | tr -d ' ')" "1"
 draft_text="agenc smoke draft ${short2}"
 check "the mission block lacks the draft text before saving" not text_has "$(capture "${pane2}")" "${draft_text}"
-rexc send-key -b "${draft_block}" escape >/dev/null
-sleep 0.3
-rexc send -b "${draft_block}" -- ":call setline(1, '${draft_text}')" >/dev/null
-rexc send-key -b "${draft_block}" enter >/dev/null
-sleep 0.3
-rexc send -b "${draft_block}" -- ":wq" >/dev/null
-rexc send-key -b "${draft_block}" enter >/dev/null
+printf '%s\n' "${draft_text}" > "${editor_dirpath}/go"
 draft_pasted() { text_has "$(capture "${pane2}")" "${draft_text}"; }
 wait_until 10 draft_pasted
 check "the draft text arrived in the mission's block" draft_pasted

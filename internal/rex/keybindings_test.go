@@ -490,3 +490,18 @@ func TestGeneratedLuaPaletteFallsBackToLayer(t *testing.T) {
 		}
 	}
 }
+
+// TestGeneratedLuaEnvCarriesEditorOnlyWhenSet: the EDITOR captured at inject
+// travels into the actions' environment as one escaped constant, and an unset
+// EDITOR leaves the table as it was.
+func TestGeneratedLuaEnvCarriesEditorOnlyWhenSet(t *testing.T) {
+	p := todaysDefaultParams(t)
+	if strings.Contains(GenerateAgencLua(p), "EDITOR") {
+		t.Error("EDITOR emitted when unset")
+	}
+	p.Editor = `ed -s "x"`
+	want := `local env = {PATH = "/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin", EDITOR = "ed -s \"x\""}`
+	if !strings.Contains(GenerateAgencLua(p), want) {
+		t.Errorf("EDITOR not emitted as an escaped constant:\n%s", GenerateAgencLua(p))
+	}
+}

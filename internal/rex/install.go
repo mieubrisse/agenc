@@ -578,7 +578,8 @@ func InstallChecked(initPath, luaContent string, tool ConfigTool) (res InstallRe
 
 // luaParams builds agenc.lua's constants and bindings from the current
 // config. The agenc path and PATH are this process's, because the Rex server
-// runs actions with only its own minimal PATH.
+// runs actions with only its own minimal PATH. EDITOR is this process's too:
+// a Rex split never carries the user's, so Side Draft would not find it.
 func luaParams(agencDirpath string) (LuaParams, []string, error) {
 	agencPath, err := os.Executable()
 	if err != nil {
@@ -592,7 +593,7 @@ func luaParams(agencDirpath string) (LuaParams, []string, error) {
 	if path == "" {
 		path = rexServerPATH
 	}
-	p := LuaParams{AgencPath: agencPath, PATH: path, Bindings: bindings, AgencDirpath: luaAgencDirpath(agencDirpath), TestEnv: config.IsTestEnv()}
+	p := LuaParams{AgencPath: agencPath, PATH: path, Bindings: bindings, AgencDirpath: luaAgencDirpath(agencDirpath), TestEnv: config.IsTestEnv(), Editor: os.Getenv("EDITOR")}
 	return p, skipped, nil
 }
 
@@ -627,7 +628,7 @@ func BuildAgencLua(agencDirpath string) (string, []string, error) {
 	return GenerateAgencLua(p), skipped, nil
 }
 
-// pinnedParams reads the agenc path, PATH, AGENC_DIRPATH and AGENC_TEST_ENV that
+// pinnedParams reads the agenc path, PATH, AGENC_DIRPATH, AGENC_TEST_ENV and EDITOR that
 // GenerateAgencLua wrote into an installed agenc.lua. It accepts only the
 // exact lines the generator emits.
 func pinnedParams(lua string) (LuaParams, bool) {
@@ -641,30 +642,42 @@ func pinnedParams(lua string) (LuaParams, bool) {
 			}
 			p.AgencPath, gotAgenc = v, true
 		} else if rest, ok := strings.CutPrefix(line, "local env = {PATH = "); ok && !gotEnv {
-			v, r, ok := parseLuaString(rest)
-			if !ok {
-				return p, false
-			}
-			p.PATH = v
-			if d, ok := strings.CutPrefix(r, ", AGENC_DIRPATH = "); ok {
-				if p.AgencDirpath, r, ok = parseLuaString(d); !ok || p.AgencDirpath == "" {
-					return p, false
-				}
-			}
-			if t, ok := strings.CutPrefix(r, ", "+config.TestEnvVar+" = "); ok {
-				if v, r2, ok := parseLuaString(t); !ok || v != "1" {
-					return p, false
-				} else {
-					p.TestEnv, r = true, r2
-				}
-			}
-			if r != "}" {
+			if !parsePinnedEnv(rest, &p) {
 				return p, false
 			}
 			gotEnv = true
 		}
 	}
 	return p, gotAgenc && gotEnv
+}
+
+// parsePinnedEnv reads the env table's entries after "local env = {PATH = "
+// into p, in the order GenerateAgencLua writes them, and reports whether the
+// line held exactly that.
+func parsePinnedEnv(rest string, p *LuaParams) bool {
+	v, r, ok := parseLuaString(rest)
+	if !ok {
+		return false
+	}
+	p.PATH = v
+	if d, ok := strings.CutPrefix(r, ", AGENC_DIRPATH = "); ok {
+		if p.AgencDirpath, r, ok = parseLuaString(d); !ok || p.AgencDirpath == "" {
+			return false
+		}
+	}
+	if t, ok := strings.CutPrefix(r, ", "+config.TestEnvVar+" = "); ok {
+		v, r2, ok := parseLuaString(t)
+		if !ok || v != "1" {
+			return false
+		}
+		p.TestEnv, r = true, r2
+	}
+	if e, ok := strings.CutPrefix(r, ", EDITOR = "); ok {
+		if p.Editor, r, ok = parseLuaString(e); !ok || p.Editor == "" {
+			return false
+		}
+	}
+	return r == "}"
 }
 
 // parseLuaString reads one literal in luaString's form from the start of s

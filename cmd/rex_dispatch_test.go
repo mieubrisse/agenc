@@ -340,7 +340,7 @@ func TestDispatchEnvDropsTmuxAndSetsCaller(t *testing.T) {
 func TestDispatchEnvSetsDirpathOnlyForNamespacedInstall(t *testing.T) {
 	dirpath := rexTestDirpath(t, "")
 	t.Setenv("AGENC_TEST_ENV", "1")
-	env := rexDispatchEnv(dirpath, "block:abc", "", "/usr/bin")
+	env := rexDispatchEnv(dirpath, "block:abc", "", "/usr/bin", "")
 	if env["AGENC_DIRPATH"] != dirpath || env["AGENC_TEST_ENV"] != "1" {
 		t.Errorf("namespaced test env: %v", env)
 	}
@@ -348,7 +348,7 @@ func TestDispatchEnvSetsDirpathOnlyForNamespacedInstall(t *testing.T) {
 	// A default install (~/.agenc) exports neither, as the tmux palette never did.
 	home := t.TempDir()
 	t.Setenv("HOME", home)
-	env = rexDispatchEnv(filepath.Join(home, ".agenc"), "block:abc", "", "/usr/bin")
+	env = rexDispatchEnv(filepath.Join(home, ".agenc"), "block:abc", "", "/usr/bin", "")
 	for _, k := range []string{"AGENC_DIRPATH", "AGENC_TEST_ENV"} {
 		if _, ok := env[k]; ok {
 			t.Errorf("default install exports %s: %v", k, env)
@@ -690,5 +690,99 @@ func TestStartDetachedToLogDetachesALongRunningCommand(t *testing.T) {
 	t.Cleanup(func() { _ = syscall.Kill(pid, syscall.SIGKILL) })
 	if err := syscall.Kill(pid, 0); err != nil {
 		t.Errorf("the detached command is no longer running: %v", err)
+	}
+}
+
+// TestDispatchEnvResolvesEditor: the EDITOR captured at inject reaches the
+// command with its first word resolved against the dispatch PATH, because the
+// draft split puts Rex's login PATH first and would otherwise pick a different
+// binary, or none. The rest of the value is kept as written.
+func TestDispatchEnvResolvesEditor(t *testing.T) {
+	bin := t.TempDir()
+	editorFilepath := filepath.Join(bin, "myed")
+	if err := os.WriteFile(editorFilepath, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "notexec"), []byte("x"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	path := "/nonexistent/dir:" + bin
+	for _, tc := range []struct{ editor, want string }{
+		{"myed", editorFilepath},
+		{"myed -s", editorFilepath + " -s"},
+		{"myed  -c 'set x'", editorFilepath + "  -c 'set x'"},
+		{"/opt/abs/ed -x", "/opt/abs/ed -x"},
+		{"./rel/ed", "./rel/ed"},
+		{"nosuch-editor -s", "nosuch-editor -s"},
+		{"notexec", "notexec"},
+	} {
+		env := rexDispatchEnv("", "block:abc", "", path, tc.editor)
+		if got := env["EDITOR"]; got != tc.want {
+			t.Errorf("EDITOR %q: got %q, want %q", tc.editor, got, tc.want)
+		}
+	}
+	if _, ok := rexDispatchEnv("", "block:abc", "", path, "")["EDITOR"]; ok {
+		t.Error("an unset EDITOR was exported")
+	}
+}
+
+// TestDispatchDraftSplitGetsResolvedEditor: the dispatcher's own EDITOR (the
+// one agenc.lua carries) reaches the draft split, resolved.
+func TestDispatchDraftSplitGetsResolvedEditor(t *testing.T) {
+	rexTestDirpath(t, "")
+	bin := t.TempDir()
+	editorFilepath := filepath.Join(bin, "myed")
+	if err := os.WriteFile(editorFilepath, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h := newRexDispatchHarness(t, rexTestMissionUUID, []string{"PATH=" + bin, "EDITOR=myed -w"})
+	if err := h.d.dispatch("draft", "block:abc", "sess"); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.runner.envs[0]["EDITOR"]; got != editorFilepath+" -w" {
+		t.Errorf("draft split EDITOR = %q, want %q", got, editorFilepath+" -w")
+	}
+}
+
+// TestDispatchEnvLeavesEditorWhosePathHasWhitespace: agenc mission draft
+// splits EDITOR on whitespace, so a resolved path holding a space (the
+// JetBrains Toolbox scripts under "Application Support") would break the
+// draft. Such a value passes through unresolved, like a name not found.
+func TestDispatchEnvLeavesEditorWhosePathHasWhitespace(t *testing.T) {
+	bin := filepath.Join(t.TempDir(), "Application Support", "scripts")
+	if err := os.MkdirAll(bin, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(bin, "goland"), []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	for _, editor := range []string{"goland", "goland --wait"} {
+		if got := rexDispatchEnv("", "block:abc", "", bin, editor)["EDITOR"]; got != editor {
+			t.Errorf("EDITOR %q: got %q, want it unchanged", editor, got)
+		}
+	}
+}
+
+// TestDispatchEnvSkipsEditorNotExecutableByUser: as exec.LookPath does, a
+// file this user may not execute is skipped for a later PATH entry, even if
+// another class has an exec bit.
+func TestDispatchEnvSkipsEditorNotExecutableByUser(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root may execute any file with an exec bit")
+	}
+	first, second := t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(first, "myed"), []byte("#!/bin/sh\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	// Group-executable only: the owner (this user) may not run it.
+	if err := os.Chmod(filepath.Join(first, "myed"), 0670); err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Join(second, "myed")
+	if err := os.WriteFile(want, []byte("#!/bin/sh\n"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if got := rexDispatchEnv("", "block:abc", "", first+":"+second, "myed")["EDITOR"]; got != want {
+		t.Errorf("EDITOR = %q, want %q", got, want)
 	}
 }

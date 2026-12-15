@@ -128,7 +128,7 @@ func (p rexPalette) open(block, session string) error {
 		argv = append(argv, "--"+rexSessionFlagName, session)
 	}
 	argv = append(argv, "--"+inLayerFlagName)
-	env := rexDispatchEnv(p.agencDirpath, block, "", environValue(p.environ, "PATH"))
+	env := rexDispatchEnv(p.agencDirpath, block, "", environValue(p.environ, "PATH"), environValue(p.environ, "EDITOR"))
 	return p.runner.OpenLayer(block, argv, env, rexPaletteLayerWidth, rexPaletteLayerHeight)
 }
 

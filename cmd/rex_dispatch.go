@@ -12,9 +12,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode"
 
 	"github.com/mieubrisse/stacktrace"
 	"github.com/spf13/cobra"
+	"golang.org/x/sys/unix"
 
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/rex"
@@ -192,7 +194,7 @@ func (d rexDispatcher) dispatch(name, block, session string) error {
 	if plan.MissionDir {
 		cwd = config.GetMissionAgentDirpath(d.agencDirpath, missionUUID)
 	}
-	env := rexDispatchEnv(d.agencDirpath, block, missionUUID, environValue(d.environ, "PATH"))
+	env := rexDispatchEnv(d.agencDirpath, block, missionUUID, environValue(d.environ, "PATH"), environValue(d.environ, "EDITOR"))
 	return d.run(name, entry, plan, argv, cwd, env, block, session)
 }
 
@@ -280,12 +282,17 @@ func substituteMissionUUID(argv []string, missionUUID string) ([]string, error) 
 
 // rexDispatchEnv is the environment AgenC sets for a dispatched command, the
 // Rex counterpart of buildPaletteDispatchCommand's exports. PATH is always
-// present: a layer or split does not inherit the caller's.
-func rexDispatchEnv(agencDirpath, block, missionUUID, path string) map[string]string {
+// present: a layer or split does not inherit the caller's. EDITOR, the one
+// agenc rex inject captured, is passed when set, resolved by rexResolveEditor,
+// so Side Draft opens the user's editor as it does under tmux.
+func rexDispatchEnv(agencDirpath, block, missionUUID, path, editor string) map[string]string {
 	if path == "" {
 		path = rexServerDefaultPATH
 	}
 	env := map[string]string{"PATH": path}
+	if editor != "" {
+		env["EDITOR"] = rexResolveEditor(editor, path)
+	}
 	if block != "" {
 		env[config.CallingPaneIDEnvVar] = block
 		env[config.RexBlockEnvVar] = block
@@ -300,6 +307,61 @@ func rexDispatchEnv(agencDirpath, block, missionUUID, path string) map[string]st
 		}
 	}
 	return env
+}
+
+// rexResolveEditor returns editor with its first word replaced by the
+// executable it names on path, the same search exec.LookPath makes against
+// the process's PATH. A Rex split puts its login PATH before the one AgenC
+// passes, so a bare name would otherwise resolve to a different binary, or
+// none. A first word holding a slash, or one path does not find, is left as
+// it is, and the rest of the value is kept byte for byte. So is a value whose
+// resolved path holds whitespace: agenc mission draft splits EDITOR with
+// strings.Fields, which would cut such a path in two.
+func rexResolveEditor(editor, path string) string {
+	start := strings.IndexFunc(editor, func(r rune) bool { return !unicode.IsSpace(r) })
+	if start < 0 {
+		return editor
+	}
+	end := strings.IndexFunc(editor[start:], unicode.IsSpace)
+	if end < 0 {
+		end = len(editor)
+	} else {
+		end += start
+	}
+	name := editor[start:end]
+	if strings.Contains(name, "/") {
+		return editor
+	}
+	for _, dir := range filepath.SplitList(path) {
+		// A relative entry would depend on the split's directory; skip it.
+		if !filepath.IsAbs(dir) {
+			continue
+		}
+		candidate := filepath.Join(dir, name)
+		if !rexIsExecutable(candidate) {
+			continue
+		}
+		if strings.IndexFunc(candidate, unicode.IsSpace) >= 0 {
+			return editor
+		}
+		return editor[:start] + candidate + editor[end:]
+	}
+	return editor
+}
+
+// rexIsExecutable is exec.LookPath's test on Unix: not a directory, and
+// executable by this process's effective user, falling back to any exec bit
+// only where that check is unavailable.
+func rexIsExecutable(file string) bool {
+	info, err := os.Stat(file)
+	if err != nil || info.IsDir() {
+		return false
+	}
+	err = unix.Faccessat(unix.AT_FDCWD, file, unix.X_OK, unix.AT_EACCESS)
+	if err == nil || (err != syscall.ENOSYS && err != syscall.EPERM) {
+		return err == nil
+	}
+	return info.Mode()&0111 != 0
 }
 
 // rexInteractiveEnvVars are the only variables an interactive shell (a split
