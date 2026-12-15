@@ -30,8 +30,7 @@ name: E2E
 # against a private, throwaway Rex server that the runner script starts and
 # stops itself. Rex comes from the `rex-app` cask. The smoke uses its own
 # stand-in `claude`, so this job needs no Claude install or credentials. It is
-# not yet a required check on the `main` ruleset; that waits until the job has
-# proven stable on a GitHub-hosted runner.
+# a required check on the `main` ruleset.
 on:
   pull_request:
   push:
