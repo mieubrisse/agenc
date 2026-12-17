@@ -91,6 +91,7 @@ var handWrittenDocRelFilepaths = []string{
 	"../docs/installation.md",
 	"../docs/rex.md",
 	"../docs/troubleshooting.md",
+	"../docs/verifying-releases.md",
 	"../docs/system-architecture.md",
 	"../internal/claudeconfig/adjutant_claude.md",
 	"../README.md",

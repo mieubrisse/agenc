@@ -1,9 +1,10 @@
 version: 2
 
-# Publishes the GitHub release and its binaries, and nothing else. Homebrew users
-# get the release through swade1987/homebrew-tap, whose own daily workflow builds
-# the formula from this release's source, tests it and commits it. That pull
-# model means this repository holds no token that can write to the tap.
+# Publishes the GitHub release, its binaries, their signatures and SBOMs, and
+# nothing else. Homebrew users get the release through swade1987/homebrew-tap,
+# whose own daily workflow builds the formula from this release's source, tests it
+# and commits it. That pull model means this repository holds no token that can
+# write to the tap.
 
 project_name: agenc
 
@@ -45,6 +46,30 @@ release:
   mode: keep-existing
   # A re-run of the goreleaser job replaces any archives a failed run left behind.
   replace_existing_artifacts: true
+
+# One SBOM per archive, written by syft as <archive>.sbom.json and listed in checksums.txt.
+sboms:
+  - id: archive
+    artifacts: archive
+
+# Keyless cosign signatures, one bundle per archive and one for checksums.txt. cosign gets its
+# identity from the release job's OIDC token, so no key is stored anywhere. The SBOMs are covered
+# by the signed checksums.txt, not by a bundle of their own.
+signs:
+  - id: cosign
+    # Without ids, artifacts: all would also sign the SBOMs. The checksum file is always included.
+    ids:
+      - agenc
+    cmd: cosign
+    signature: "${artifact}.sigstore.json"
+    args:
+      - sign-blob
+      - --yes
+      - --oidc-provider=github-actions
+      - --bundle=${signature}
+      - ${artifact}
+    artifacts: all
+    output: true
 
 changelog:
   disable: true

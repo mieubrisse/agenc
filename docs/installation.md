@@ -36,7 +36,7 @@ If your `config.yml` sets `defaultModel`, replace it with a `claudeArgs` entry b
 Install on Linux
 ----------------
 
-Download the `linux` archive for your architecture from the [latest release](https://github.com/swade1987/agenc/releases/latest), unpack it and put `agenc` on your `PATH`. Then install the dependencies:
+Download the `linux` archive for your architecture from the [latest release](https://github.com/swade1987/agenc/releases/latest), unpack it and put `agenc` on your `PATH`. To check the download first, read [verifying a release](verifying-releases.md). Then install the dependencies:
 
 ```bash
 sudo apt install gh fzf tmux
