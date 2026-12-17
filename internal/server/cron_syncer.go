@@ -31,6 +31,36 @@ type CronSyncer struct {
 	cronPlistPrefix string
 	manager         launchdManager
 	mu              sync.Mutex
+
+	// plistPATH is the PATH written into each cron plist: the PATH the
+	// user's shell returned at server start, sanitised but not merged with
+	// the server's inherited PATH (see SetPlistPATH). Empty means
+	// fallbackCronPATH. Guarded by plistPATHMu.
+	plistPATHMu sync.Mutex
+	plistPATH   string
+}
+
+// fallbackCronPATH is the PATH a cron plist carries when the user's shell
+// PATH is unknown (resolution failed, or shellPathMode is off).
+const fallbackCronPATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+// SetPlistPATH sets the PATH written into cron plists. Pass the PATH the
+// shell returned when started from a clean PATH (startShellPATHResolution
+// starts it from shellStartPATH), not the server's merged PATH: a cron-forked
+// server inherits the plist's PATH, so anything inherited that reached the
+// plists would stay in them for ever, and a project directory that happened
+// to be on the server's PATH would spread to every cron.
+func (s *CronSyncer) SetPlistPATH(path string) {
+	s.plistPATHMu.Lock()
+	defer s.plistPATHMu.Unlock()
+	s.plistPATH = path
+}
+
+// plistPATHValue returns the PATH to write into a cron plist.
+func (s *CronSyncer) plistPATHValue() string {
+	s.plistPATHMu.Lock()
+	defer s.plistPATHMu.Unlock()
+	return s.plistPATH
 }
 
 // NewCronSyncer creates a new CronSyncer.
@@ -224,7 +254,10 @@ func (s *CronSyncer) buildCronPlistXML(name string, cronCfg config.CronConfig, l
 	envVars := map[string]string{
 		"HOME": os.Getenv("HOME"),
 		"USER": os.Getenv("USER"),
-		"PATH": "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+		"PATH": fallbackCronPATH,
+	}
+	if p := s.plistPATHValue(); p != "" {
+		envVars["PATH"] = p
 	}
 	if config.GetNamespaceSuffix(s.agencDirpath) != "" {
 		envVars["AGENC_DIRPATH"] = s.agencDirpath

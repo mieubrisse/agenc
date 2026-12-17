@@ -1789,7 +1789,12 @@ func (s *Server) tmuxEnvPrefix() string {
 // buildWrapperResumeCmd constructs the shell command to resume a mission wrapper.
 // This is the single source of truth for the resume command format, used by
 // spawnWrapper, ensureWrapperInPool, and reloadMissionInPlace.
+//
+// It first waits for shell PATH resolution: the terminal client that runs the
+// command passes the server's PATH to the mission, so a mission started in the
+// first seconds after a server start must not get the inherited PATH.
 func (s *Server) buildWrapperResumeCmd(missionID string, prompt string) (string, error) {
+	s.waitForShellPATH()
 	agencBinpath, err := os.Executable()
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve agenc binary path: %w", err)

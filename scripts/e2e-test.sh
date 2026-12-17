@@ -552,6 +552,74 @@ run_test_output_contains "config get terminalBackend is unset again" \
     "${agenc_test}" config get terminalBackend
 
 echo ""
+echo "--- Shell PATH mode ---"
+run_test_output_contains "config get shellPathMode is unset by default" \
+    "^unset$" \
+    "${agenc_test}" config get shellPathMode
+
+run_test "config set shellPathMode rejects an unknown mode" \
+    1 \
+    "${agenc_test}" config set shellPathMode bogus
+
+run_test "config set shellPathMode login succeeds" \
+    0 \
+    "${agenc_test}" config set shellPathMode login
+
+run_test_output_contains "config get shellPathMode reflects the set value" \
+    "^login$" \
+    "${agenc_test}" config get shellPathMode
+
+run_test "config unset shellPathMode succeeds" \
+    0 \
+    "${agenc_test}" config unset shellPathMode
+
+run_test_output_contains "config get shellPathMode is unset again" \
+    "^unset$" \
+    "${agenc_test}" config get shellPathMode
+
+# The server adopts the user's shell PATH at start. A stand-in shell prints the
+# markers around a PATH containing a unique directory, so the log line proves
+# the server ran the configured shell and merged its PATH.
+shellpath_standin_filepath="${test_env_dirpath}/shellpath-standin-shell"
+cat > "${shellpath_standin_filepath}" <<'STANDIN_EOF'
+#!/bin/sh
+# Ignores its flags and script; prints the markers around a fixed PATH.
+echo "__AGENC_PATH_BEGIN__"
+echo "/e2e-shell-path-marker/bin:/usr/bin:/bin"
+echo "__AGENC_PATH_END__"
+STANDIN_EOF
+chmod +x "${shellpath_standin_filepath}"
+
+run_test "config set shellPathMode login for the server start" \
+    0 \
+    "${agenc_test}" config set shellPathMode login
+"${agenc_test}" server stop >/dev/null 2>&1 || true
+env SHELL="${shellpath_standin_filepath}" "${agenc_test}" server start >/dev/null 2>&1 || true
+
+total=$((total + 1))
+printf "  %-50s " "server log shows the shell PATH was adopted..."
+shellpath_logged=false
+shellpath_deadline=$((SECONDS + 10))
+while [ "${SECONDS}" -lt "${shellpath_deadline}" ]; do
+    if command_output_matches "Shell PATH: mode=login .*/e2e-shell-path-marker/bin" \
+        "${agenc_test}" server logs print --all; then
+        shellpath_logged=true
+        break
+    fi
+    sleep 1
+done
+if [ "${shellpath_logged}" = true ]; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (no 'Shell PATH: mode=login' line with the marker directory)"
+    failed=$((failed + 1))
+fi
+
+"${agenc_test}" config unset shellPathMode >/dev/null 2>&1 || true
+"${agenc_test}" server stop >/dev/null 2>&1 || true
+
+echo ""
 echo "--- Attached mission limit ---"
 run_test_output_contains "config get attachedMissionLimit is unset by default" \
     "^unset$" \

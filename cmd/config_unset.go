@@ -19,6 +19,7 @@ var configUnsetCmd = &cobra.Command{
 Supported keys:
   attachedMissionLimit                       Max missions attachable to non-pool tmux sessions concurrently (unset removes the cap)
   paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
+  shellPathMode                              How the server asks your shell for PATH at start: "interactive" (default), "login" or "off"; read at server start: run 'agenc server stop' to apply
   terminalBackend                            Terminal multiplexer for mission windows: "tmux" or "rex" (default: "tmux"); read at server start: before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend), then run 'agenc server stop'
   tmuxWindowTitle.busyBackgroundColor        Background color for window tab when Claude is working (default: "colour018", empty = disable)
   tmuxWindowTitle.busyForegroundColor        Foreground color for window tab when Claude is working (default: "", empty = disable)
@@ -61,6 +62,10 @@ func runConfigUnset(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("%s unset (reverted to default)\n", key)
 
+	if key == "shellPathMode" {
+		fmt.Println("The server reads shellPathMode at start. Run 'agenc server stop' for it to take effect.")
+	}
+
 	if key == "terminalBackend" {
 		if advice := rexUninjectAdvice(agencDirpath, ""); advice != "" {
 			fmt.Println(advice)
@@ -87,6 +92,9 @@ func unsetConfigValue(cfg *config.AgencConfig, key string) error {
 		return nil
 	case "paletteTmuxKeybinding":
 		cfg.PaletteTmuxKeybinding = ""
+		return nil
+	case "shellPathMode":
+		cfg.ShellPathMode = ""
 		return nil
 	case "terminalBackend":
 		cfg.TerminalBackend = ""

@@ -88,6 +88,9 @@ func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) error 
 		return newHTTPError(http.StatusBadRequest, "prompt cannot be empty")
 	}
 
+	// Wait for shell PATH before taking the config lock, never while holding
+	// it: the lock is shared across processes and has no timeout.
+	s.waitForShellPATH()
 	release, err := config.AcquireConfigLock(s.agencDirpath)
 	if err != nil {
 		return err
@@ -122,7 +125,7 @@ func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) error 
 	}
 
 	s.cachedConfig.Store(cfg)
-	s.syncCronsAfterMutation(cfg)
+	s.syncCronsAfterMutation()
 
 	writeJSON(w, http.StatusCreated, cronInfoFromConfig(req.Name, cronCfg))
 	return nil
@@ -136,6 +139,9 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) error 
 		return newHTTPError(http.StatusBadRequest, "invalid request body")
 	}
 
+	// Wait for shell PATH before taking the config lock, never while holding
+	// it: the lock is shared across processes and has no timeout.
+	s.waitForShellPATH()
 	release, err := config.AcquireConfigLock(s.agencDirpath)
 	if err != nil {
 		return err
@@ -184,7 +190,7 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) error 
 	}
 
 	s.cachedConfig.Store(cfg)
-	s.syncCronsAfterMutation(cfg)
+	s.syncCronsAfterMutation()
 
 	writeJSON(w, http.StatusOK, cronInfoFromConfig(name, cronCfg))
 	return nil
@@ -193,6 +199,9 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) error 
 func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request) error {
 	name := r.PathValue("name")
 
+	// Wait for shell PATH before taking the config lock, never while holding
+	// it: the lock is shared across processes and has no timeout.
+	s.waitForShellPATH()
 	release, err := config.AcquireConfigLock(s.agencDirpath)
 	if err != nil {
 		return err
@@ -215,15 +224,17 @@ func (s *Server) handleDeleteCron(w http.ResponseWriter, r *http.Request) error 
 	}
 
 	s.cachedConfig.Store(cfg)
-	s.syncCronsAfterMutation(cfg)
+	s.syncCronsAfterMutation()
 
 	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
-// syncCronsAfterMutation triggers a launchd cron sync after a cron mutation.
-func (s *Server) syncCronsAfterMutation(cfg *config.AgencConfig) {
-	if err := s.cronSyncer.SyncCronsToLaunchd(cfg.Crons, s.logger); err != nil {
+// syncCronsAfterMutation triggers a launchd cron sync after a cron mutation
+// has been stored in the cached config. The handlers waited for shell PATH
+// resolution before taking the config lock, so the plists get the user's PATH.
+func (s *Server) syncCronsAfterMutation() {
+	if err := s.syncCachedCrons(); err != nil {
 		s.logger.Printf("Failed to sync crons after mutation: %v", err)
 	}
 }

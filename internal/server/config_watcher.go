@@ -73,7 +73,8 @@ func (s *Server) reloadConfig() {
 
 	s.cachedConfig.Store(cfg)
 
-	if err := s.cronSyncer.SyncCronsToLaunchd(cfg.Crons, s.logger); err != nil {
+	s.waitForShellPATH()
+	if err := s.syncCachedCrons(); err != nil {
 		s.logger.Printf("Config watcher: failed to sync crons: %v", err)
 	}
 

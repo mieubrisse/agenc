@@ -75,6 +75,10 @@ paletteCommands:
 # Lower bound stays at 3; this configures only the upper bound.
 # sessionTitleMaxWords: 10
 
+# How the server asks your shell for PATH when it starts: "interactive" (default),
+# "login" or "off". See "Shell PATH" below. Read at server start.
+# shellPathMode: login
+
 # Terminal multiplexer that hosts mission windows: "tmux" (default) or "rex".
 # The server reads it once at start. To switch, first stop running missions with
 # `agenc mission stop` (a detached mission's window still lives in the old
@@ -91,6 +95,34 @@ paletteCommands:
 #   attentionForegroundColor: ""            # foreground when Claude needs attention (default: ""; empty = disable)
 
 ```
+
+Shell PATH
+----------
+
+When the AgenC server starts, it asks your own shell what `PATH` it would have and adopts it. That way the server, and every mission it starts, finds `claude` and your other tools wherever the server was launched from, including a cron job or a launcher whose `PATH` is short. Only `PATH` is read: nothing else your shell exports or prints reaches the server's memory or logs. Empty and relative entries (such as `.`) are dropped, so a `PATH` entry cannot make the server run a `claude` from whatever directory it happens to be working in; an absolute entry your startup files add is kept as it is.
+
+The shell is the one in `$SHELL`, or, when the server has no `$SHELL` (as when a cron job starts it), your login shell from the user database. It starts the way a fresh terminal does: in your home directory, with `PATH` reset to `/usr/bin:/bin:/usr/sbin:/sbin`, so the `PATH` the server happened to inherit does not shape the result.
+
+The `shellPathMode` key chooses how the shell is started:
+
+- **`interactive`** (the default when unset) — runs your shell as an interactive login shell. For zsh that reads `~/.zshrc` as well as the login files, so a `PATH` set in `~/.zshrc` is seen. bash is different: an interactive login bash reads only `~/.bash_profile` (or `~/.bash_login` or `~/.profile`), never `~/.bashrc` itself, so if you set `PATH` in `~/.bashrc`, make sure `~/.bash_profile` sources `~/.bashrc`, or put the `PATH` line in `~/.bash_profile`. Pick this mode unless it causes trouble.
+- **`login`** — runs it as a login shell only. Faster and quieter, but it misses a `PATH` set only in `~/.zshrc`. Pick it if your interactive startup is slow or noisy and your `PATH` is set in your login files.
+- **`off`** — never runs your shell. The server keeps the `PATH` it was started with, as before this setting existed.
+
+Unset means `interactive` (and `off` in the AgenC test environment, so tests control their own `PATH`).
+
+```
+agenc config set shellPathMode login
+agenc server stop    # the server reads the key only at start
+```
+
+Things to know:
+
+- **The shell's entries win.** The server's `PATH` becomes your shell's entries first, then any entry from the `PATH` it was started with that your shell lacks. Nothing it could run before becomes unreachable, but if you start the server with a deliberately different `PATH` (your own `claude` build at the front, say), your shell's `PATH` overrides it. Set `shellPathMode: off` to keep yours.
+- **Your startup files now run unattended.** They run each time the server starts, which can be from a cron job at night. Anything interactive in them (a Touch ID or 1Password sign-in, a passphrase prompt) may pop up or wait for an answer. The shell is given 10 seconds and is then killed, and the server keeps its inherited `PATH`. `shellPathMode: off` stops it from running them at all.
+- **The server reads the key at start.** Run `agenc server stop` after changing it; the next command starts a new server.
+- **Check the outcome in the server log.** Run `agenc server logs print --all` and look for the line starting `Shell PATH:`. On success it names the mode, the shell, the adopted `PATH` and where `claude` resolves; on failure it says why (a timeout, or the shell's exit status) and that the inherited `PATH` was kept. Nothing your shell printed appears in the log.
+- **Cron jobs on macOS carry your shell's `PATH`.** Each cron's launchd plist gets the `PATH` your shell returned, not the server's merged `PATH`, so an entry the server merely inherited never spreads to your crons. When resolution fails or the mode is `off`, plists get the fixed list `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`. After upgrading, existing plists are rewritten on the next cron sync (the next server start, or any change to `config.yml`).
 
 repoConfig
 ----------

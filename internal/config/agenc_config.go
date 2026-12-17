@@ -15,6 +15,7 @@ import (
 	"github.com/mieubrisse/stacktrace"
 
 	"github.com/odyssey/agenc/internal/launchd"
+	"github.com/odyssey/agenc/internal/shellpath"
 	"github.com/odyssey/agenc/internal/sleep"
 )
 
@@ -449,6 +450,11 @@ type AgencConfig struct {
 	// once, at start, so a change takes effect only after `agenc server stop`.
 	// The server reads it through ReadTerminalBackend, not ReadAgencConfig.
 	TerminalBackend string `yaml:"terminalBackend,omitempty"`
+	// ShellPathMode selects how the server asks the user's shell for PATH at
+	// start: "interactive" (the default when empty), "login" or "off". The
+	// server reads it once, at start, through ReadShellPathMode, so a change
+	// takes effect only after `agenc server stop`.
+	ShellPathMode string `yaml:"shellPathMode,omitempty"`
 }
 
 // Values accepted for terminalBackend.
@@ -503,6 +509,46 @@ func ValidateTerminalBackend(v string) error {
 		"terminalBackend must be %q or %q, got %q",
 		TerminalBackendTmux, TerminalBackendRex, v,
 	)
+}
+
+// ReadShellPathMode returns the raw shellPathMode value from config.yml, or ""
+// when the file or the key is absent. Like ReadTerminalBackend it reads only
+// that key, so an unrelated config mistake cannot switch the feature off. The
+// value is returned unvalidated; EffectiveShellPathMode judges it.
+func ReadShellPathMode(agencDirpath string) (string, error) {
+	configFilepath := GetConfigFilepath(agencDirpath)
+	data, err := os.ReadFile(configFilepath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", stacktrace.Propagate(err, "failed to read config file '%s'", configFilepath)
+	}
+	var partial struct {
+		ShellPathMode string `yaml:"shellPathMode"`
+	}
+	if err := yaml.Unmarshal(data, &partial); err != nil {
+		return "", stacktrace.Propagate(err, "failed to parse shellPathMode from '%s'", configFilepath)
+	}
+	return partial.ShellPathMode, nil
+}
+
+// EffectiveShellPathMode turns the raw shellPathMode value into the mode the
+// server runs. Unset means interactive, or off in the AgenC test environment,
+// where the developer's shell startup files must not run. A set value is
+// parsed whatever the environment.
+func EffectiveShellPathMode(raw string, isTestEnv bool) (shellpath.Mode, error) {
+	if raw == "" {
+		if isTestEnv {
+			return shellpath.ModeOff, nil
+		}
+		return shellpath.ModeInteractive, nil
+	}
+	mode, err := shellpath.ParseMode(raw)
+	if err != nil {
+		return "", stacktrace.Propagate(err, "invalid shellPathMode")
+	}
+	return mode, nil
 }
 
 // GetPaletteTmuxKeybinding returns the tmux key for the command palette,

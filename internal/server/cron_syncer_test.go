@@ -466,6 +466,35 @@ func TestBuildCronPlistXML_DefaultNamespaceIncludesHomeUserPath(t *testing.T) {
 	if !strings.Contains(xmlStr, "<string>/Users/testuser</string>") {
 		t.Errorf("expected HOME value '/Users/testuser' in plist XML, got:\n%s", xmlStr)
 	}
+	if !strings.Contains(xmlStr, "<string>"+fallbackCronPATH+"</string>") {
+		t.Errorf("expected the fallback PATH %q when no plist PATH is set, got:\n%s", fallbackCronPATH, xmlStr)
+	}
+	if fallbackCronPATH != "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin" {
+		t.Errorf("fallback PATH changed: %q", fallbackCronPATH)
+	}
+}
+
+// TestBuildCronPlistXML_UsesPlistPATH verifies that a PATH set with
+// SetPlistPATH replaces the fixed fallback list in the plist.
+func TestBuildCronPlistXML_UsesPlistPATH(t *testing.T) {
+	syncer := newCronSyncerWithManager(t.TempDir(), newMockManager())
+	syncer.SetPlistPATH("/x/bin:/usr/bin")
+
+	cronCfg := config.CronConfig{ID: "test-uuid-path", Schedule: "0 9 * * *", Prompt: "test"}
+	xmlData, err := syncer.buildCronPlistXML("test-job", cronCfg, "agenc-cron.test-uuid-path", "/usr/bin/agenc")
+	if err != nil {
+		t.Fatalf("buildCronPlistXML failed: %v", err)
+	}
+	xmlStr := string(xmlData)
+	if !strings.Contains(xmlStr, "<key>PATH</key>") {
+		t.Fatalf("no PATH key in plist:\n%s", xmlStr)
+	}
+	if !strings.Contains(xmlStr, "<string>/x/bin:/usr/bin</string>") {
+		t.Errorf("expected plist PATH '/x/bin:/usr/bin', got:\n%s", xmlStr)
+	}
+	if strings.Contains(xmlStr, fallbackCronPATH) {
+		t.Errorf("fallback PATH present although a plist PATH was set:\n%s", xmlStr)
+	}
 }
 
 // TestBuildCronPlistXML_NamespacedIncludesAgencDirpath verifies that a

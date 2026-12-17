@@ -10,6 +10,7 @@ import (
 
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/rex"
+	"github.com/odyssey/agenc/internal/shellpath"
 	"github.com/odyssey/agenc/internal/tmux"
 )
 
@@ -24,6 +25,7 @@ Supported keys:
   claudeCodeOAuthToken                       Claude Code OAuth token (stored in secure token file, not config.yml); prefer 'agenc token set/clear'
   paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
   sessionTitleMaxWords                       Max words in auto-generated session titles (default: 15; range: 3-50)
+  shellPathMode                              How the server asks your shell for PATH at start: "interactive" (default), "login" or "off"; read at server start: run 'agenc server stop' to apply
   terminalBackend                            Terminal multiplexer for mission windows: "tmux" or "rex" (default: "tmux"); read at server start: before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend), then run 'agenc server stop'
   tmuxWindowTitle.busyBackgroundColor        Background color for window tab when Claude is working (default: "colour018", empty = disable)
   tmuxWindowTitle.busyForegroundColor        Foreground color for window tab when Claude is working (default: "", empty = disable)
@@ -106,6 +108,10 @@ func runConfigSet(cmd *cobra.Command, args []string) error {
 
 	fmt.Printf("%s = %s\n", key, value)
 
+	if key == "shellPathMode" {
+		fmt.Println("The server reads shellPathMode at start. Run 'agenc server stop' for it to take effect.")
+	}
+
 	if key == "terminalBackend" {
 		fmt.Println("The server reads terminalBackend at start. Before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend; stopped missions resume in the new one when attached), then run 'agenc server stop' for it to take effect.")
 		if advice := rexUninjectAdvice(agencDirpath, value); advice != "" {
@@ -175,6 +181,12 @@ func setConfigValue(cfg *config.AgencConfig, key, value string) error {
 			return err
 		}
 		cfg.SessionTitleMaxWords = n
+		return nil
+	case "shellPathMode":
+		if _, err := shellpath.ParseMode(value); err != nil {
+			return stacktrace.Propagate(err, "invalid value for shellPathMode")
+		}
+		cfg.ShellPathMode = value
 		return nil
 	case "terminalBackend":
 		if err := config.ValidateTerminalBackend(value); err != nil {

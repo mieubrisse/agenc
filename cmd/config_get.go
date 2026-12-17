@@ -18,6 +18,7 @@ var supportedConfigKeys = []string{
 	"claudeCodeOAuthToken",
 	"paletteTmuxKeybinding",
 	"sessionTitleMaxWords",
+	"shellPathMode",
 	"terminalBackend",
 	"tmuxWindowTitle.busyBackgroundColor",
 	"tmuxWindowTitle.busyForegroundColor",
@@ -38,6 +39,7 @@ Supported keys:
   claudeCodeOAuthToken                       Claude Code OAuth token (stored in secure token file, not config.yml); prefer 'agenc token set/clear'
   paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
   sessionTitleMaxWords                       Max words in auto-generated session titles (default: 15; range: 3-50)
+  shellPathMode                              How the server asks your shell for PATH at start: "interactive" (default), "login" or "off"; read at server start: run 'agenc server stop' to apply
   terminalBackend                            Terminal multiplexer for mission windows: "tmux" or "rex" (default: "tmux"); read at server start: before switching, stop running missions with 'agenc mission stop' (a detached mission's window still lives in the old backend), then run 'agenc server stop'
   tmuxWindowTitle.busyBackgroundColor        Background color for window tab when Claude is working (default: "colour018", empty = disable)
   tmuxWindowTitle.busyForegroundColor        Foreground color for window tab when Claude is working (default: "", empty = disable)
@@ -102,6 +104,11 @@ func getConfigValue(agencDirpath string, cfg *config.AgencConfig, key string) (s
 		return cfg.PaletteTmuxKeybinding, nil
 	case "sessionTitleMaxWords":
 		return strconv.Itoa(cfg.GetSessionTitleMaxWords()), nil
+	case "shellPathMode":
+		if cfg.ShellPathMode == "" {
+			return "unset", nil
+		}
+		return cfg.ShellPathMode, nil
 	case "terminalBackend":
 		if cfg.TerminalBackend == "" {
 			return "unset", nil

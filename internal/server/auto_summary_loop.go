@@ -18,6 +18,9 @@ type summarizeFunc func(ctx context.Context, agencDirpath, firstUserMessage stri
 // runAutoSummaryLoop runs the auto-summary cycle every autoSummaryInterval until
 // ctx is cancelled.
 func (s *Server) runAutoSummaryLoop(ctx context.Context) {
+	// The summariser runs claude, which may be found only on the shell PATH.
+	s.waitForShellPATH()
+
 	// Initial delay to let the file watcher populate known_file_size first.
 	select {
 	case <-ctx.Done():
