@@ -20,6 +20,7 @@ import (
 
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/rex"
+	"github.com/odyssey/agenc/internal/server"
 )
 
 var rexDispatchCmd = &cobra.Command{
@@ -34,13 +35,16 @@ mission-scoped command with no mission behind --block exits 3 and prints
 "No AgenC mission in this pane". An unknown name, or a command that cannot
 run under Rex, exits 1.
 
-Builtins run their Rex plan: a program started in the background, a floating
-layer, a split of the calling block, or a new tab in --session. A custom
-command, or a builtin you overrode, runs as "sh -c COMMAND", as run-shell ran
-it. Output from background commands is appended to the palette log. A
-background command that fails within a few seconds makes this command fail
-with the command's error text, so Rex shows it; one still running by then is
-left to run, and a later failure is only in the palette log.
+Quick Claude, Talk to AgenC, Send Feedback and Open <repo> create their
+mission before this command returns, and print its Rex location (session and
+window) as one line of JSON on stdout. Other builtins run their Rex plan: a
+program started in the background, a floating layer, a split of the calling
+block, or a new tab in --session. A custom command, or a builtin you
+overrode, runs as "sh -c COMMAND", as run-shell ran it. Output from background
+commands is appended to the palette log. A background command that fails within
+a few seconds makes this command fail with the command's error text, so Rex
+shows it; one still running by then is left to run, and a later failure is only
+in the palette log.
 
 This command is called by the agenc.lua that "agenc rex inject" writes; it is
 not meant to be run by hand.`,
@@ -101,6 +105,10 @@ type rexDispatcher struct {
 	// start launches argv, the palette command name, in the background with
 	// env.
 	start func(name string, argv []string, env []string) error
+	// create creates a mission through the server.
+	create func(server.CreateMissionRequest) (*server.MissionResponse, error)
+	// stdout receives the location a mission-creating command prints.
+	stdout io.Writer
 }
 
 func runRexDispatch(cmd *cobra.Command, args []string) error {
@@ -145,6 +153,14 @@ func newRexDispatcher() rexDispatcher {
 		start: func(name string, argv []string, env []string) error {
 			return startDetachedToLog(name, argv, env, logFilepath)
 		},
+		create: func(req server.CreateMissionRequest) (*server.MissionResponse, error) {
+			client, err := serverClient()
+			if err != nil {
+				return nil, err
+			}
+			return client.CreateMissionResponse(req)
+		},
+		stdout: os.Stdout,
 	}
 }
 
@@ -201,6 +217,12 @@ func (d rexDispatcher) dispatch(name, block, session string) error {
 // run carries out plan with argv and env already resolved.
 func (d rexDispatcher) run(name string, entry config.ResolvedPaletteCommand, plan rex.Plan, argv []string, cwd string, env map[string]string, block, session string) error {
 	switch plan.Kind {
+	case rex.PlanCreateMission:
+		loc, err := rexCreateMission(d.create, plan.Create, block)
+		if err != nil {
+			return err
+		}
+		return writeRexMissionLocation(d.stdout, loc)
 	case rex.PlanArgv:
 		return d.start(name, argv, rexChildEnviron(d.environ, env))
 	case rex.PlanShell:

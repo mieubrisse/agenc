@@ -8,6 +8,21 @@ An entry is written in the pull request that makes the change, marked *Not yet r
 Breaking Changes
 ----------------
 
+### Under Rex, the palette switches to the new mission's tab only after a server restart and `agenc rex inject`
+
+*Shipped in v0.19.0.*
+
+Under Rex, a palette command that creates a mission (Quick Claude, Talk to AgenC, Send Feedback, Open <repo> and New Mission) now creates it before returning and switches the app to the new mission's tab, and New Mission opens Rex's own picker instead of a floating fzf layer. Two pieces make that work, and neither updates itself when the binary does: the running AgenC server, which reports where the new window landed, and the `agenc.lua` that `agenc rex inject` wrote into your Rex config, which reads that report and asks Rex to switch. Until both are updated the palette keeps the old behaviour: no tab switch, and New Mission still in the floating layer.
+
+**Migration:** after `brew upgrade agenc`, restart the server and rewrite `agenc.lua`:
+
+```
+agenc server restart
+agenc rex inject
+```
+
+If you do not use Rex, nothing changes and no step is needed.
+
 ### `agenc discord` and the "Join the Discord" palette entry are gone
 
 *Shipped in v0.17.0.*

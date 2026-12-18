@@ -29,6 +29,9 @@ const (
 	PlanNewTab
 	// PlanShell runs the command text through `sh -c`, as tmux's run-shell did.
 	PlanShell
+	// PlanCreateMission creates a mission through the server before returning,
+	// and prints where its window landed, so Rex can switch to it.
+	PlanCreateMission
 	// PlanUnsupported cannot run under Rex; the palette hides it.
 	PlanUnsupported
 )
@@ -40,19 +43,27 @@ const (
 type Plan struct {
 	Kind       PlanKind
 	Argv       []string
+	Create     CreateSpec
 	W, H       float64
 	MissionDir bool
+}
+
+// CreateSpec is what a PlanCreateMission command asks the server to create.
+type CreateSpec struct {
+	Repo     string
+	Adjutant bool
+	Prompt   string
 }
 
 const missionUUIDToken = "$" + config.CallingMissionUUIDEnvVar
 
 var builtinPlans = map[string]Plan{
-	"quickClaude":       {Kind: PlanArgv, Argv: []string{"agenc", "mission", "new", "--blank"}},
-	"talkToAgenc":       {Kind: PlanArgv, Argv: []string{"agenc", "mission", "new", "--adjutant"}},
+	"quickClaude":       {Kind: PlanCreateMission},
+	"talkToAgenc":       {Kind: PlanCreateMission, Create: CreateSpec{Adjutant: true}},
 	"detachMission":     {Kind: PlanArgv, Argv: []string{"agenc", "mission", "detach", missionUUIDToken}},
 	"stopMission":       {Kind: PlanArgv, Argv: []string{"agenc", "mission", "stop", missionUUIDToken}},
 	"reloadMission":     {Kind: PlanArgv, Argv: []string{"agenc", "mission", "reload", missionUUIDToken}},
-	"sendFeedback":      {Kind: PlanArgv, Argv: []string{"agenc", "mission", "new", "--adjutant", "--prompt", "I'd like to send feedback about AgenC"}},
+	"sendFeedback":      {Kind: PlanCreateMission, Create: CreateSpec{Adjutant: true, Prompt: "I'd like to send feedback about AgenC"}},
 	"starAgenc":         {Kind: PlanArgv, Argv: []string{"agenc", "star"}},
 	"showNotifications": {Kind: PlanLayer, Argv: []string{"agenc", "notification", "manage"}, W: 0.95, H: 0.90},
 	"switchMission":     {Kind: PlanLayer, Argv: []string{"agenc", "mission", "attach"}, W: 0.85, H: 0.80},
@@ -97,7 +108,7 @@ func planFor(cmd config.ResolvedPaletteCommand) Plan {
 	}
 	if !cmd.IsBuiltin && strings.HasPrefix(cmd.Name, openRepoPrefix) &&
 		strings.HasPrefix(cmd.Command, "agenc mission new ") {
-		return Plan{Kind: PlanArgv, Argv: []string{"agenc", "mission", "new", strings.TrimPrefix(cmd.Name, openRepoPrefix)}}
+		return Plan{Kind: PlanCreateMission, Create: CreateSpec{Repo: strings.TrimPrefix(cmd.Name, openRepoPrefix)}}
 	}
 	if strings.Contains(cmd.Command, "tmux") {
 		return Plan{Kind: PlanUnsupported}

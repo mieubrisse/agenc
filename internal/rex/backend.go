@@ -409,6 +409,16 @@ func (b *Backend) inspectBlock(paneID string) (blockInspect, error) {
 	return parseBlockInspect(out)
 }
 
+// WindowLocation returns the ID of the session and of the window that hold the
+// block.
+func (b *Backend) WindowLocation(paneID string) (string, string, error) {
+	info, err := b.inspectBlock(paneID)
+	if err != nil {
+		return "", "", err
+	}
+	return info.SessionID, info.Block.WindowID, nil
+}
+
 // windowBlocks returns the block IDs sharing the window of the given block.
 func (b *Backend) windowBlocks(info blockInspect) ([]string, error) {
 	out, err := b.rex("window", "ls", "-s", info.SessionID, "--json")

@@ -585,15 +585,15 @@ func luaParams(agencDirpath string) (LuaParams, []string, error) {
 	if err != nil {
 		return LuaParams{}, nil, stacktrace.Propagate(err, "failed to locate the agenc binary")
 	}
-	bindings, skipped, err := luaBindings(agencDirpath)
-	if err != nil {
-		return LuaParams{}, nil, err
-	}
 	path := os.Getenv("PATH")
 	if path == "" {
 		path = rexServerPATH
 	}
-	p := LuaParams{AgencPath: agencPath, PATH: path, Bindings: bindings, AgencDirpath: luaAgencDirpath(agencDirpath), TestEnv: config.IsTestEnv(), Editor: os.Getenv("EDITOR")}
+	p := LuaParams{AgencPath: agencPath, PATH: path, AgencDirpath: luaAgencDirpath(agencDirpath), TestEnv: config.IsTestEnv(), Editor: os.Getenv("EDITOR")}
+	skipped, err := applyConfigToLuaParams(&p, agencDirpath)
+	if err != nil {
+		return LuaParams{}, nil, err
+	}
 	return p, skipped, nil
 }
 
@@ -604,6 +604,23 @@ func luaAgencDirpath(agencDirpath string) string {
 		return agencDirpath
 	}
 	return ""
+}
+
+// applyConfigToLuaParams sets p's bindings and create commands from
+// agencDirpath's config, the parts of agenc.lua that follow config.yml, and
+// returns the reason for each key it could not bind.
+func applyConfigToLuaParams(p *LuaParams, agencDirpath string) ([]string, error) {
+	bindings, skipped, err := luaBindings(agencDirpath)
+	if err != nil {
+		return nil, err
+	}
+	cfg, _, err := config.ReadAgencConfig(agencDirpath)
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "failed to read the AgenC config")
+	}
+	p.Bindings = bindings
+	p.CreateCommands = CreateCommandNames(cfg.GetResolvedPaletteCommands())
+	return skipped, nil
 }
 
 // luaBindings is agenc.lua's bindings for agencDirpath's config, with the
@@ -933,8 +950,7 @@ func refreshIfInstalled(initPath, agencDirpath string, tool ConfigTool) error {
 	if p.AgencDirpath != luaAgencDirpath(agencDirpath) {
 		return stacktrace.NewError("'%s' belongs to another AgenC directory; run agenc rex inject to make it this one's", luaPath)
 	}
-	p.Bindings, _, err = luaBindings(agencDirpath)
-	if err != nil {
+	if _, err := applyConfigToLuaParams(&p, agencDirpath); err != nil {
 		return err
 	}
 	_, checked, err := InstallChecked(initPath, GenerateAgencLua(p), tool)

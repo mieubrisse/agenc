@@ -19,6 +19,7 @@ import (
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
 	"github.com/odyssey/agenc/internal/mission"
+	"github.com/odyssey/agenc/internal/rex"
 	"github.com/odyssey/agenc/internal/terminal"
 )
 
@@ -54,6 +55,13 @@ type MissionResponse struct {
 	// ResolvedSessionTitle is derived from the active session's title chain:
 	// custom_title > agenc_custom_title > auto_summary. Empty if no session exists.
 	ResolvedSessionTitle string `json:"resolved_session_title"`
+
+	// TerminalSessionID and TerminalWindowID say where a just-created mission's
+	// window landed. Only the create handler sets them, and only for a
+	// non-headless create that linked the window into a user session on a
+	// backend that can report it (Rex). Empty everywhere else.
+	TerminalSessionID string `json:"terminal_session_id,omitempty"`
+	TerminalWindowID  string `json:"terminal_window_id,omitempty"`
 
 	// IsAdjutant is true if the mission has a .adjutant marker file.
 	IsAdjutant bool `json:"is_adjutant"`
@@ -603,7 +611,8 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 	s.seedMissionTrustBestEffort(agentDirpath, gitRepoName, missionRecord.ShortID)
 
 	// Spawn wrapper process
-	if err := s.spawnWrapper(missionRecord, req); err != nil {
+	shown, err := s.spawnWrapper(missionRecord, req)
+	if err != nil {
 		s.logger.Printf("Failed to spawn wrapper for mission %s: %v", missionRecord.ShortID, err)
 		// Mission was created successfully, just the wrapper failed
 		// Return the mission but log the error
@@ -615,9 +624,45 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 		s.createCronTriggeredNotification(missionRecord, req)
 	}
 
-	writeJSON(w, http.StatusCreated, toMissionResponse(missionRecord))
+	resp := toMissionResponse(missionRecord)
+	if shown {
+		s.fillTerminalLocation(&resp, missionRecord)
+	}
+
+	writeJSON(w, http.StatusCreated, resp)
 	return nil
 }
+
+// fillTerminalLocation sets resp's terminal session and window IDs when the
+// backend can say where the new mission's window is. Call it only when
+// spawnWrapper showed the window in a user session: a window left in the pool
+// must not be reported, or the caller would switch into the pool. A lookup
+// failure is logged and leaves the fields empty.
+func (s *Server) fillTerminalLocation(resp *MissionResponse, missionRecord *database.Mission) {
+	if missionRecord.TmuxPane == nil {
+		return
+	}
+	locator, ok := s.terminal.(windowLocator)
+	if !ok {
+		return
+	}
+	sessionID, windowID, err := locator.WindowLocation(*missionRecord.TmuxPane)
+	if err != nil {
+		s.logger.Printf("Warning: failed to locate window of mission %s: %v", missionRecord.ShortID, err)
+		return
+	}
+	resp.TerminalSessionID = sessionID
+	resp.TerminalWindowID = windowID
+}
+
+// windowLocator is implemented by terminal backends that can say which session
+// and window hold a pane. It is optional, so the Backend interface stays small.
+type windowLocator interface {
+	WindowLocation(paneID string) (sessionID, windowID string, err error)
+}
+
+// The type assertion on s.terminal must never silently stop matching.
+var _ windowLocator = (*rex.Backend)(nil)
 
 // createCronTriggeredNotification inserts a notification linked to the
 // just-created mission. Failures are logged and never propagated — the
@@ -778,7 +823,7 @@ func (s *Server) handleCreateClonedMission(w http.ResponseWriter, req CreateMiss
 	s.seedMissionTrustBestEffort(dstAgentDirpath, sourceMission.GitRepo, missionRecord.ShortID)
 
 	// Spawn wrapper (may fail for interactive missions without tmux_session — that's OK)
-	if err := s.spawnWrapper(missionRecord, req); err != nil {
+	if _, err := s.spawnWrapper(missionRecord, req); err != nil {
 		s.logger.Printf("Failed to spawn wrapper for cloned mission %s: %v", missionRecord.ShortID, err)
 	}
 
@@ -878,26 +923,28 @@ func (s *Server) resolveLinkSessions(req CreateMissionRequest) []string {
 // window is linked into zero or more user sessions per resolveLinkSessions
 // (source-driven). req.Headless skips all linking. Link failures degrade
 // gracefully — the spawn always succeeds as long as the pool window itself
-// was created.
-func (s *Server) spawnWrapper(missionRecord *database.Mission, req CreateMissionRequest) error {
+// was created. shown reports whether at least one ShowWindow succeeded, that
+// is, whether the window is visible in a user session rather than only the pool.
+func (s *Server) spawnWrapper(missionRecord *database.Mission, req CreateMissionRequest) (shown bool, err error) {
 	// Build the wrapper command for the pool window.
 	// --run-wrapper tells the resume command to run the wrapper directly
 	// in the current process rather than going through the attach flow.
 	resumeCmd, err := s.buildWrapperResumeCmd(missionRecord.ID, req.Prompt)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	// Create the wrapper window in the pool
 	paneID, err := s.terminal.CreatePoolWindow(database.ShortID(missionRecord.ID), resumeCmd)
 	if err != nil {
-		return fmt.Errorf("failed to create pool window: %w", err)
+		return false, fmt.Errorf("failed to create pool window: %w", err)
 	}
 
 	// Store the pane ID
 	if err := s.db.SetTmuxPane(missionRecord.ID, paneID); err != nil {
 		s.logger.Printf("Warning: failed to store pane ID for mission %s: %v", missionRecord.ShortID, err)
 	}
+	missionRecord.TmuxPane = &paneID
 
 	if !req.Headless {
 		for _, session := range s.resolveLinkSessions(req) {
@@ -905,12 +952,13 @@ func (s *Server) spawnWrapper(missionRecord *database.Mission, req CreateMission
 				s.logger.Printf("Warning: failed to link child %s into session %s: %v (continuing)", missionRecord.ShortID, session, err)
 				continue
 			}
+			shown = true
 		}
 	}
 
 	s.reconcileTmuxWindowTitle(missionRecord.ID)
 
-	return nil
+	return shown, nil
 }
 
 const (

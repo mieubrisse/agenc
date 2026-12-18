@@ -93,7 +93,9 @@ type rexPalette struct {
 	// dispatch runs a chosen command for the caller's block and session.
 	dispatch     func(name, block, session string) error
 	waitForEnter func()
-	stderr       io.Writer
+	// stdout is the layer's screen, for the line a create prints first.
+	stdout io.Writer
+	stderr io.Writer
 }
 
 func newRexPalette() rexPalette {
@@ -110,10 +112,19 @@ func newRexPalette() rexPalette {
 		resolveMission: resolveMissionUUIDForPane,
 		unread:         rexUnreadCount,
 		pick:           pickWithFzf,
-		dispatch:       newRexDispatcher().dispatch,
+		dispatch:       rexLayerDispatcher(newRexDispatcher()).dispatch,
 		waitForEnter:   waitForEnterOnTerminal,
+		stdout:         os.Stdout,
 		stderr:         os.Stderr,
 	}
+}
+
+// rexLayerDispatcher is d for dispatching from the palette's layer. A create
+// prints its location JSON for the generated agenc.lua to read, but nothing
+// reads the layer's output, so the JSON is discarded rather than shown.
+func rexLayerDispatcher(d rexDispatcher) rexDispatcher {
+	d.stdout = io.Discard
+	return d
 }
 
 // open puts the picker in a floating layer over the caller's block. The layer
@@ -158,6 +169,14 @@ func (p rexPalette) pickAndDispatch(block, session string) error {
 	name, err := p.pick(entries, p.unread())
 	if err != nil {
 		return err
+	}
+	// A create holds the layer open until the server has started the mission;
+	// say so, so the wait is not a mystery.
+	for _, entry := range entries {
+		if entry.Name == name && rex.PlanFor(entry).Kind == rex.PlanCreateMission {
+			fmt.Fprintln(p.stdout, "Starting mission…")
+			break
+		}
 	}
 	return p.dispatch(name, block, session)
 }

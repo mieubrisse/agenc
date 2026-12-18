@@ -3,6 +3,8 @@ package rex
 import (
 	"fmt"
 	"regexp"
+	"slices"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -146,6 +148,25 @@ type LuaParams struct {
 	// the user's EDITOR.
 	Editor   string
 	Bindings []LuaBinding
+	// CreateCommands names the palette commands whose Rex plan creates a
+	// mission (see CreateCommandNames). Only a timeout of one of these, or of
+	// create-mission, tells the person the mission is still starting.
+	CreateCommands []string
+}
+
+// CreateCommandNames returns, sorted, the names of the resolved palette
+// commands whose Rex plan creates a mission. "Open <repo>" entries come from
+// the repo library rather than the config, so agenc.lua recognises them by
+// their name prefix instead.
+func CreateCommandNames(resolved []config.ResolvedPaletteCommand) []string {
+	var names []string
+	for _, cmd := range resolved {
+		if PlanFor(cmd).Kind == PlanCreateMission {
+			names = append(names, cmd.Name)
+		}
+	}
+	sort.Strings(names)
+	return names
 }
 
 // agencLuaPrelude is the fixed body of agenc.lua after the constants. It holds
@@ -175,12 +196,36 @@ local function trimmed(s)
   return (string.gsub(tostring(s or ""), "^%s*(.-)%s*$", "%1"))
 end
 
+-- create_timeout is how long dispatch and create-mission may run, in seconds.
+-- A palette command may create a mission, so dispatch gets as long as a create;
+-- both use this one value, so they cannot drift.
+local create_timeout = 25
+
+-- creates_mission reports whether the palette command named command creates a
+-- mission: one inject listed in create_commands, or an Open <repo> entry.
+local function creates_mission(command)
+  if create_commands[command] == true then
+    return true
+  end
+  return string.sub(command, 1, #open_repo_prefix) == open_repo_prefix
+end
+
 -- run executes argv and raises its trimmed stderr when it fails, so Rex shows
 -- the reason to whoever pressed the key.
-local function run(a, timeout)
+local function run(a, timeout, creates)
   local r, err = rex.exec(a, {env = env, timeout = timeout})
   if r == nil then
     error(trimmed(err), 0)
+  end
+  -- When Rex stops a command at its limit, its result says timed_out. If the
+  -- command creates a mission (creates is true), the server is still starting
+  -- it, so say where it will appear rather than "failed". Any other command
+  -- started no mission, so say only that AgenC was too slow.
+  if r.timed_out then
+    if creates then
+      error("The mission is still starting; it will appear in the pool. Switch to it with Attach Mission.", 0)
+    end
+    error("AgenC took too long to answer.", 0)
   end
   if not r.ok then
     local msg = trimmed(r.stderr)
@@ -192,8 +237,93 @@ local function run(a, timeout)
   return r
 end
 
+-- switch_to moves the app that ran the action to the window a create just
+-- reported, from one line of JSON {"session_id": ..., "window_id": ...}.
+-- Anything else (no output, bad JSON, an empty id, no calling app) leaves
+-- the app where it is. The ids travel only as table values. rex.client.queue
+-- runs after this action returns, and raises when no app can be asked, so it
+-- sits in a pcall: the mission exists either way.
+local function switch_to(ctx, stdout)
+  if trimmed(stdout) == "" then
+    return
+  end
+  local data = rex.json.decode(stdout)
+  if type(data) ~= "table" then
+    return
+  end
+  if type(data.session_id) ~= "string" or data.session_id == "" then
+    return
+  end
+  if type(data.window_id) ~= "string" or data.window_id == "" then
+    return
+  end
+  if ctx.client_id == nil then
+    return
+  end
+  pcall(rex.client.queue, "session.select", {session_id = data.session_id, window_id = data.window_id})
+end
+
 local function dispatch(ctx, command)
-  run(argv(ctx, "dispatch", {command}), 25)
+  local r = run(argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))
+  switch_to(ctx, r.stdout)
+end
+
+-- new_mission shows New Mission as a native picker when agenc says the
+-- caller can have one, then creates the chosen mission and switches to it.
+-- When the items are not native, or the app cannot show prompts, it opens
+-- the fzf New Mission layer instead. A cancel at either prompt is silent.
+local function new_mission(ctx)
+  local items = run(argv(ctx, "new-mission-items"), 10)
+  local data, err = rex.json.decode(items.stdout)
+  if data == nil then
+    error(trimmed(err), 0)
+  end
+  if type(data) ~= "table" then
+    error("AgenC returned an unreadable New Mission list", 0)
+  end
+  if data.native ~= true then
+    dispatch(ctx, "newMission")
+    return
+  end
+  local choice, why, detail = rex.ui.pick{title = data.title or "New Mission", placeholder = "Search repos", items = data.items or {}}
+  if choice == nil then
+    if why == "cancelled" then
+      return
+    end
+    if why == "unsupported" or why == "no_client" then
+      dispatch(ctx, "newMission")
+      return
+    end
+    local msg = {"New Mission got no answer: ", tostring(why)}
+    if detail ~= nil then
+      msg[#msg + 1] = ": "
+      msg[#msg + 1] = tostring(detail)
+    end
+    error(table.concat(msg), 0)
+  end
+  if type(choice) ~= "string" then
+    error("New Mission returned an unexpected answer", 0)
+  end
+  if choice == "github" then
+    local ref, why, detail = rex.ui.input{title = "Github Repo", placeholder = "owner/repo, or a GitHub URL"}
+    if ref == nil then
+      if why == "cancelled" then
+        return
+      end
+      local msg = {"New Mission got no answer: ", tostring(why)}
+      if detail ~= nil then
+        msg[#msg + 1] = ": "
+        msg[#msg + 1] = tostring(detail)
+      end
+      error(table.concat(msg), 0)
+    end
+    if trimmed(ref) == "" then
+      return
+    end
+    choice = table.concat({"github:", ref})
+  end
+  local r = run(argv(ctx, "create-mission", {choice}), create_timeout, true)
+  switch_to(ctx, r.stdout)
 end
 
 local function palette(ctx)
@@ -231,6 +361,10 @@ local function palette(ctx)
   if type(choice) ~= "string" then
     error("AgenC palette returned an unexpected answer", 0)
   end
+  if choice == "newMission" then
+    new_mission(ctx)
+    return
+  end
   dispatch(ctx, choice)
 end
 
@@ -250,6 +384,10 @@ rex.action{
     local command = args and args.command
     if command == nil or command == "" then
       palette(ctx)
+      return
+    end
+    if command == "newMission" then
+      new_mission(ctx)
       return
     end
     dispatch(ctx, command)
@@ -277,6 +415,17 @@ func GenerateAgencLua(p LuaParams) string {
 		fmt.Fprintf(&sb, ", EDITOR = %s", luaString(p.Editor))
 	}
 	sb.WriteString("}\n")
+	names := slices.Clone(p.CreateCommands)
+	sort.Strings(names)
+	sb.WriteString("local create_commands = {")
+	for i, name := range names {
+		if i > 0 {
+			sb.WriteString(", ")
+		}
+		fmt.Fprintf(&sb, "[%s] = true", luaString(name))
+	}
+	sb.WriteString("}\n")
+	fmt.Fprintf(&sb, "local open_repo_prefix = %s\n", luaString(openRepoPrefix))
 	sb.WriteString(agencLuaPrelude)
 	sb.WriteString("\n")
 	for _, b := range p.Bindings {

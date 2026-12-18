@@ -21,6 +21,7 @@ import (
 
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/rex"
+	"github.com/odyssey/agenc/internal/server"
 )
 
 const rexTestMissionUUID = "11111111-2222-3333-4444-555555555555"
@@ -208,7 +209,11 @@ type startedChild struct {
 type rexDispatchHarness struct {
 	runner  *fakeRexRunner
 	started []startedChild
-	d       rexDispatcher
+	created []server.CreateMissionRequest
+	// createErr, when set, is what the fake create returns.
+	createErr error
+	stdout    bytes.Buffer
+	d         rexDispatcher
 }
 
 func newRexDispatchHarness(t *testing.T, missionUUID string, environ []string) *rexDispatchHarness {
@@ -226,6 +231,14 @@ func newRexDispatchHarness(t *testing.T, missionUUID string, environ []string) *
 			h.started = append(h.started, startedChild{name: name, argv: slices.Clone(argv), env: slices.Clone(env)})
 			return nil
 		},
+		create: func(req server.CreateMissionRequest) (*server.MissionResponse, error) {
+			h.created = append(h.created, req)
+			if h.createErr != nil {
+				return nil, h.createErr
+			}
+			return &server.MissionResponse{TerminalSessionID: "session:s", TerminalWindowID: "window:w"}, nil
+		},
+		stdout: &h.stdout,
 	}
 	return h
 }
@@ -329,11 +342,11 @@ func TestDispatchEnvDropsTmuxAndSetsCaller(t *testing.T) {
 
 	// An unscoped command does not receive a mission UUID, even a stale one.
 	h = newRexDispatchHarness(t, rexTestMissionUUID, environ)
-	if err := h.d.dispatch("quickClaude", "block:abc", "sess"); err != nil {
+	if err := h.d.dispatch("starAgenc", "block:abc", "sess"); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := envSliceToMap(h.started[0].env)["AGENC_CALLING_MISSION_UUID"]; ok {
-		t.Error("unscoped quickClaude received AGENC_CALLING_MISSION_UUID")
+		t.Error("unscoped starAgenc received AGENC_CALLING_MISSION_UUID")
 	}
 }
 
@@ -784,5 +797,54 @@ func TestDispatchEnvSkipsEditorNotExecutableByUser(t *testing.T) {
 	}
 	if got := rexDispatchEnv("", "block:abc", "", first+":"+second, "myed")["EDITOR"]; got != want {
 		t.Errorf("EDITOR = %q, want %q", got, want)
+	}
+}
+
+func TestDispatch_CreateMissionPrintsLocation(t *testing.T) {
+	h := newRexDispatchHarness(t, "", nil)
+	if err := h.d.dispatch("quickClaude", "block:abc", "sess"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := h.stdout.String(), "{\"session_id\":\"session:s\",\"window_id\":\"window:w\"}\n"; got != want {
+		t.Errorf("stdout = %q, want %q", got, want)
+	}
+	if len(h.created) != 1 || h.created[0].CallingPane != "block:abc" {
+		t.Errorf("created = %+v, want one request with CallingPane block:abc", h.created)
+	}
+	if len(h.started) != 0 {
+		t.Errorf("start was called: %+v", h.started)
+	}
+}
+
+func TestDispatch_CreateMissionErrorFails(t *testing.T) {
+	h := newRexDispatchHarness(t, "", nil)
+	cause := errors.New("server is down")
+	h.createErr = cause
+	err := h.d.dispatch("quickClaude", "block:abc", "sess")
+	if err == nil {
+		t.Fatal("want an error")
+	}
+	if stacktrace.RootCause(err) != cause {
+		t.Errorf("root cause = %v, want %v", stacktrace.RootCause(err), cause)
+	}
+	if h.stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want empty", h.stdout.String())
+	}
+}
+
+func TestDispatch_OpenRepoCreatesMissionForRepo(t *testing.T) {
+	dirpath := rexTestDirpath(t, "")
+	if err := os.MkdirAll(filepath.Join(config.GetReposDirpath(dirpath), "github.com", "a", "x"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	h := newRexDispatchHarness(t, "", nil)
+	if err := h.d.dispatch("open-repo-github.com/a/x", "block:abc", "sess"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.created) != 1 || h.created[0].Repo != "github.com/a/x" || h.created[0].CallingPane != "block:abc" {
+		t.Errorf("created = %+v, want one request for github.com/a/x with CallingPane block:abc", h.created)
+	}
+	if len(h.started) != 0 {
+		t.Errorf("start was called: %+v", h.started)
 	}
 }

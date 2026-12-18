@@ -377,11 +377,21 @@ func (c *Client) PasteToMission(id, text string) error {
 
 // CreateMission creates a new mission via the server.
 func (c *Client) CreateMission(req CreateMissionRequest) (*database.Mission, error) {
+	resp, err := c.CreateMissionResponse(req)
+	if err != nil {
+		return nil, err
+	}
+	return resp.ToMission(), nil
+}
+
+// CreateMissionResponse creates a new mission and returns the server's full
+// response, including where the mission's window landed.
+func (c *Client) CreateMissionResponse(req CreateMissionRequest) (*MissionResponse, error) {
 	var resp MissionResponse
 	if err := c.Post("/missions", req, &resp); err != nil {
 		return nil, err
 	}
-	return resp.ToMission(), nil
+	return &resp, nil
 }
 
 // SearchMissions searches missions by FTS query and returns ranked results.

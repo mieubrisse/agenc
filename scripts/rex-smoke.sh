@@ -672,6 +672,15 @@ layer_step showNotifications 'Notification Center >'
 layer_step switchMission 'Search missions:'
 layer_step renameSession 'New title'
 
+# quickClaude creates a mission synchronously and prints where it landed: the
+# window_id in that JSON must be a window of the caller session. This is the
+# location the Lua queues session.select for.
+create_out="$(bounded 60 "${agenc_test}" rex dispatch --block "${caller_shell_block}" --session "${caller_id}" -- quickClaude 2>"${work_dirpath}/create.err")"
+check_eq "quickClaude dispatch exits 0" "$?" "0"
+create_window="$(printf '%s' "${create_out}" | jq -r '.window_id // empty' 2>/dev/null)"
+check_ne "quickClaude printed a window_id" "${create_window}" ""
+check_eq_nonempty "the reported window is listed in the caller session" "$(rexc window ls -s "${caller_id}" --json 2>/dev/null | jq -r --arg w "${create_window}" '.windows[] | select(.window_id == $w) | .window_id')" "${create_window}"
+
 # detachMission: the mission's window leaves the caller session.
 rex_do detach detachMission "${pane2}"
 check_eq "detachMission exits 0" "$?" "0"

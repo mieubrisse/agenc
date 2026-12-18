@@ -1,6 +1,7 @@
 package server
 
 import (
+	"encoding/json"
 	"errors"
 	"log"
 	"net/http"
@@ -263,5 +264,99 @@ func TestCreateMissionHandlerShowsWindowInCallingPaneSession(t *testing.T) {
 	}
 	if !fake.PaneInSession(*m.TmuxPane, "cockpit") {
 		t.Errorf("expected the new mission's window %s shown in 'cockpit'; calls: %v", *m.TmuxPane, fake.Calls)
+	}
+}
+
+// createWithCallerPane runs the create handler against a Fake whose calling
+// pane is shown in "cockpit" and returns the decoded response.
+func createWithCallerPane(t *testing.T, fake *terminal.Fake, body func(callerPane string) string) MissionResponse {
+	t.Helper()
+	return createWithCallerPaneAfterSetup(t, fake, body, nil)
+}
+
+// createWithCallerPaneAfterSetup is createWithCallerPane with a hook that runs
+// once the caller pane is shown in its session and before the create request,
+// so a test can inject Fake errors that must not hit the setup itself.
+func createWithCallerPaneAfterSetup(t *testing.T, fake *terminal.Fake, body func(callerPane string) string, afterSetup func()) MissionResponse {
+	t.Helper()
+	srv := newIdleTimeoutTestServer(t)
+	srv.terminal = fake
+	callerPane, err := fake.CreatePoolWindow("caller", "sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.ShowWindow(callerPane, "cockpit", false); err != nil {
+		t.Fatal(err)
+	}
+	if afterSetup != nil {
+		afterSetup()
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/missions", strings.NewReader(body(callerPane)))
+	if err := srv.handleCreateMission(rec, req); err != nil {
+		t.Fatalf("create failed: %v", err)
+	}
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", rec.Code)
+	}
+	var resp MissionResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	return resp
+}
+
+func TestCreateMission_ReportsTerminalLocation(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	resp := createWithCallerPane(t, fake, func(p string) string {
+		return `{"calling_pane":"` + p + `","no_focus":true}`
+	})
+	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" {
+		t.Errorf("got location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	}
+	if resp.TmuxPane == nil || *resp.TmuxPane == "" {
+		t.Fatalf("expected tmux_pane in the response")
+	}
+	if fake.LocationAskedPane != *resp.TmuxPane {
+		t.Errorf("WindowLocation asked about pane %q, want the new mission's pane %q", fake.LocationAskedPane, *resp.TmuxPane)
+	}
+}
+
+func TestCreateMission_ShowWindowFailureHasNoTerminalLocation(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	resp := createWithCallerPaneAfterSetup(t, fake, func(p string) string {
+		return `{"calling_pane":"` + p + `","no_focus":true}`
+	}, func() { fake.Err["ShowWindow"] = errors.New("show failed") })
+	if resp.TerminalSessionID != "" || resp.TerminalWindowID != "" {
+		t.Errorf("window stayed in the pool but location %q/%q was reported", resp.TerminalSessionID, resp.TerminalWindowID)
+	}
+}
+
+func TestCreateMission_HeadlessHasNoTerminalLocation(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	resp := createWithCallerPane(t, fake, func(p string) string {
+		return `{"calling_pane":"` + p + `","headless":true}`
+	})
+	if resp.TerminalSessionID != "" || resp.TerminalWindowID != "" {
+		t.Errorf("headless create reported location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	}
+}
+
+func TestCreateMission_LocationErrorLeavesFieldsEmpty(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	fake.Err["WindowLocation"] = errors.New("boom")
+	resp := createWithCallerPane(t, fake, func(p string) string {
+		return `{"calling_pane":"` + p + `","no_focus":true}`
+	})
+	if resp.TerminalSessionID != "" || resp.TerminalWindowID != "" {
+		t.Errorf("expected empty location after error, got %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
 	}
 }

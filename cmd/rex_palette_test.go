@@ -17,6 +17,7 @@ type rexPaletteHarness struct {
 	runner     *fakeRexRunner
 	dispatched [][3]string
 	waited     int
+	stdout     bytes.Buffer
 	stderr     bytes.Buffer
 	p          rexPalette
 }
@@ -36,6 +37,7 @@ func newRexPaletteHarness(t *testing.T) *rexPaletteHarness {
 			return nil
 		},
 		waitForEnter: func() { h.waited++ },
+		stdout:       &h.stdout,
 		stderr:       &h.stderr,
 	}
 	return h
@@ -107,6 +109,50 @@ func TestRexPaletteInLayerDispatchesCallerBlock(t *testing.T) {
 	}
 	if h.waited != 0 {
 		t.Errorf("waited for Enter after a clean dispatch")
+	}
+}
+
+// A command that creates a mission says so in the layer before it starts, so
+// the person sees why the layer waits; any other command prints nothing.
+func TestRexPaletteInLayerSaysStartingOnlyForCreates(t *testing.T) {
+	rexTestDirpath(t, "")
+	for _, tc := range []struct {
+		name string
+		want string
+	}{
+		{"quickClaude", "Starting mission…\n"},
+		{"showNotifications", ""},
+	} {
+		h := newRexPaletteHarness(t)
+		h.p.pick = func([]config.ResolvedPaletteCommand, int) (string, error) { return tc.name, nil }
+		h.p.dispatch = func(name, block, session string) error {
+			if name == "quickClaude" && h.stdout.String() != tc.want {
+				t.Errorf("dispatched before printing the starting line: stdout = %q", h.stdout.String())
+			}
+			h.dispatched = append(h.dispatched, [3]string{name, block, session})
+			return nil
+		}
+		if err := h.p.inLayer("block:abc", "session:xyz"); err != nil {
+			t.Fatal(err)
+		}
+		if h.stdout.String() != tc.want || len(h.dispatched) != 1 {
+			t.Errorf("%s: stdout = %q, want %q; dispatched %v", tc.name, h.stdout.String(), tc.want, h.dispatched)
+		}
+	}
+}
+
+// The layer's dispatcher drops the location JSON a create prints: nothing in
+// the layer reads it, and it would only flash on screen before the layer closes.
+func TestRexLayerDispatcherDiscardsLocation(t *testing.T) {
+	h := newRexDispatchHarness(t, "", nil)
+	if err := rexLayerDispatcher(h.d).dispatch("quickClaude", "block:abc", "sess"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.created) != 1 {
+		t.Fatalf("created = %+v, want one mission", h.created)
+	}
+	if h.stdout.Len() != 0 {
+		t.Errorf("layer dispatch printed %q, want nothing", h.stdout.String())
 	}
 }
 

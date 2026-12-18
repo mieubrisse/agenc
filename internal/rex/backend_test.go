@@ -748,3 +748,19 @@ func TestRexPasteStripsBracketedPasteMarkers(t *testing.T) {
 		})
 	}
 }
+
+func TestWindowLocation(t *testing.T) {
+	f := &fakeRex{answers: map[string][]byte{
+		inspectW1: inspectJSON("session:w", "window:x"),
+	}}
+	session, window, err := newTestBackend(f).WindowLocation("block:w1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if session != "session:w" || window != "window:x" {
+		t.Errorf("got %q/%q, want session:w/window:x", session, window)
+	}
+	if _, _, err := newTestBackend(&fakeRex{answers: map[string][]byte{}}).WindowLocation("block:w1"); err == nil {
+		t.Error("expected an error when inspect fails")
+	}
+}

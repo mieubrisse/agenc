@@ -733,6 +733,18 @@ else
     failed=$((failed + 1))
 fi
 
+run_test_output_contains "rex new-mission-items lists blank" \
+    '"id":"blank"' \
+    "${agenc_test}" rex new-mission-items
+
+run_test "rex create-mission rejects an unknown choice" \
+    1 \
+    "${agenc_test}" rex create-mission -- bogus
+
+run_test "rex create-mission rejects an empty github ref" \
+    1 \
+    "${agenc_test}" rex create-mission -- "github:"
+
 run_test "rex dispatch -- --help is a command name, not a flag" \
     1 \
     "${agenc_test}" rex dispatch --block "${rex_no_block}" -- --help
@@ -3746,6 +3758,10 @@ run_test_output_has_no_ansi "config repoConfig ls emits no ANSI" \
 run_test_output_has_no_ansi "rex palette-items emits no ANSI" \
     '"id":"showNotifications"' \
     "${agenc_test}" rex palette-items --
+
+run_test_output_has_no_ansi "rex new-mission-items emits no ANSI" \
+    '"title":"New Mission"' \
+    "${agenc_test}" rex new-mission-items
 
 # inject creates init.lua in an empty test-env directory and uninject deletes
 # it again, so each pattern proves the command did its real work.

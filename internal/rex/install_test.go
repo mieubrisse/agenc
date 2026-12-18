@@ -847,13 +847,14 @@ func TestRefreshKeepsPinnedBinaryAndPATH(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(current.Bindings) == 0 {
-		t.Fatal("test needs bindings to change")
+	if len(current.Bindings) == 0 || len(current.CreateCommands) == 0 {
+		t.Fatal("test needs bindings and create commands to change")
 	}
 	want := pinned
 	want.Bindings = current.Bindings
+	want.CreateCommands = current.CreateCommands
 	if got := readFile(t, filepath.Join(dir, "agenc.lua")); got != GenerateAgencLua(want) {
-		t.Errorf("refresh did not keep the pinned values while updating bindings:\n%s", got)
+		t.Errorf("refresh did not keep the pinned values while updating bindings and create commands:\n%s", got)
 	}
 
 	// An explicit inject re-pins to this binary and PATH.
@@ -928,6 +929,34 @@ func TestCurrentRexConfigFilepathRefusesRelative(t *testing.T) {
 // stacktrace.Propagate does not support errors.Is.
 func isEditedMarker(err error) bool {
 	return err != nil && strings.Contains(err.Error(), errEditedMarker.Error())
+}
+
+// TestLuaParamsListsCreateCommands: inject writes the palette commands whose
+// Rex plan creates a mission, so agenc.lua can tell a slow create from any
+// other slow command. An override that no longer creates drops out.
+func TestLuaParamsListsCreateCommands(t *testing.T) {
+	agencDirpath := t.TempDir()
+	p, _, err := luaParams(agencDirpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.CreateCommands, ","); got != "quickClaude,sendFeedback,talkToAgenc" {
+		t.Errorf("default CreateCommands = %q", got)
+	}
+	configFilepath := config.GetConfigFilepath(agencDirpath)
+	if err := os.MkdirAll(filepath.Dir(configFilepath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(configFilepath, []byte("paletteCommands:\n  quickClaude:\n    command: \"agenc star\"\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	p, _, err = luaParams(agencDirpath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(p.CreateCommands, ","); got != "sendFeedback,talkToAgenc" {
+		t.Errorf("CreateCommands with quickClaude overridden = %q", got)
+	}
 }
 
 func TestLuaParamsCarriesTestEnvOnlyUnderTestEnv(t *testing.T) {

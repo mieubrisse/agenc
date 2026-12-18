@@ -62,6 +62,9 @@ const (
 	paletteItemsCmdStr = "palette-items"
 	dispatchCmdStr     = "dispatch"
 
+	newMissionItemsCmdStr = "new-mission-items"
+	createMissionCmdStr   = "create-mission"
+
 	// Mission subcommands
 	newCmdStr          = "new"
 	resumeCmdStr       = "resume"

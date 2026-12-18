@@ -443,6 +443,16 @@ func listRepoLibrary(agencDirpath string) []repoLibraryEntry {
 	return entries
 }
 
+// withDefaultRepoIcon prefixes display with the default 📦 icon when repoName
+// has no configured emoji, so every New Mission row carries an icon. It adds no
+// color: display comes back colored only if it went in colored.
+func withDefaultRepoIcon(display, repoName string, cfg *config.AgencConfig) string {
+	if cfg == nil || cfg.GetRepoEmoji(repoName) == "" {
+		return "📦  " + display
+	}
+	return display
+}
+
 // selectFromRepoLibrary presents an fzf picker over the repo library entries.
 // An "Adjutant" option is prepended as the first data row, followed by
 // repo entries. A NONE sentinel (Blank Mission) is appended at the bottom.
@@ -452,12 +462,7 @@ func selectFromRepoLibrary(agencDirpath string, entries []repoLibraryEntry, init
 	rows = append(rows, []string{"🐙  Github Repo"})
 	cfg, _, _ := config.ReadAgencConfig(agencDirpath)
 	for _, entry := range entries {
-		display := formatRepoDisplayForPicker(entry.RepoName, false, cfg)
-		// Add default 📦 icon for repos without a configured emoji to keep
-		// the picker visually uniform (every row has an icon).
-		if cfg == nil || cfg.GetRepoEmoji(entry.RepoName) == "" {
-			display = "📦  " + display
-		}
+		display := withDefaultRepoIcon(formatRepoDisplayForPicker(entry.RepoName, false, cfg), entry.RepoName, cfg)
 		rows = append(rows, []string{display})
 	}
 

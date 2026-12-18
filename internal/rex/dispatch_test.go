@@ -30,8 +30,8 @@ func TestEveryBuiltinHasARexPlanOrIsHidden(t *testing.T) {
 
 func TestBuiltinPlanTable(t *testing.T) {
 	want := map[string]PlanKind{
-		"quickClaude": PlanArgv, "talkToAgenc": PlanArgv, "detachMission": PlanArgv,
-		"stopMission": PlanArgv, "reloadMission": PlanArgv, "sendFeedback": PlanArgv,
+		"quickClaude": PlanCreateMission, "talkToAgenc": PlanCreateMission, "detachMission": PlanArgv,
+		"stopMission": PlanArgv, "reloadMission": PlanArgv, "sendFeedback": PlanCreateMission,
 		"starAgenc": PlanArgv,
 		"shell":     PlanNewTab, "copyMissionUuid": PlanShell, "exitTmux": PlanUnsupported,
 		"sideShell": PlanSplitShell, "draft": PlanSplitArgv,
@@ -61,12 +61,12 @@ func TestBuiltinPlanTable(t *testing.T) {
 func TestBuiltinPlanArgvExact(t *testing.T) {
 	u := "$AGENC_CALLING_MISSION_UUID"
 	want := map[string][]string{
-		"quickClaude":       {"agenc", "mission", "new", "--blank"},
-		"talkToAgenc":       {"agenc", "mission", "new", "--adjutant"},
+		"quickClaude":       nil,
+		"talkToAgenc":       nil,
 		"detachMission":     {"agenc", "mission", "detach", u},
 		"stopMission":       {"agenc", "mission", "stop", u},
 		"reloadMission":     {"agenc", "mission", "reload", u},
-		"sendFeedback":      {"agenc", "mission", "new", "--adjutant", "--prompt", "I'd like to send feedback about AgenC"},
+		"sendFeedback":      nil,
 		"starAgenc":         {"agenc", "star"},
 		"showNotifications": {"agenc", "notification", "manage"},
 		"switchMission":     {"agenc", "mission", "attach"},
@@ -112,10 +112,30 @@ func TestCustomTmuxCommandIsUnsupported(t *testing.T) {
 	}
 }
 
-func TestOpenRepoEntriesUseArgv(t *testing.T) {
-	cmd := config.ResolvedPaletteCommand{Name: "open-repo-github.com/a/b", Command: "agenc mission new a/b"}
-	if k := PlanFor(cmd).Kind; k != PlanArgv {
-		t.Errorf("kind = %v, want PlanArgv", k)
+func TestPlanFor_CreateMissionBuiltins(t *testing.T) {
+	want := map[string]CreateSpec{
+		"quickClaude":  {},
+		"talkToAgenc":  {Adjutant: true},
+		"sendFeedback": {Adjutant: true, Prompt: "I'd like to send feedback about AgenC"},
+	}
+	for name, spec := range want {
+		p := PlanFor(resolvedBuiltin(name))
+		if p.Kind != PlanCreateMission || p.Create != spec {
+			t.Errorf("%s: plan = %+v, want PlanCreateMission with %+v", name, p, spec)
+		}
+	}
+	open := config.ResolvedPaletteCommand{Name: "open-repo-github.com/o/r", Command: "agenc mission new github.com/o/r"}
+	p := PlanFor(open)
+	if p.Kind != PlanCreateMission || p.Create != (CreateSpec{Repo: "github.com/o/r"}) {
+		t.Errorf("open-repo: plan = %+v", p)
+	}
+}
+
+func TestPlanFor_OverriddenQuickClaudeIsShell(t *testing.T) {
+	cmd := resolvedBuiltin("quickClaude")
+	cmd.Command = "echo hi"
+	if k := PlanFor(cmd).Kind; k != PlanShell {
+		t.Errorf("kind = %v, want PlanShell", k)
 	}
 }
 
@@ -267,12 +287,6 @@ func TestPlanForReturnsIndependentArgv(t *testing.T) {
 		if got := PlanFor(resolvedBuiltin(name)).Argv; !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: mutating one result changed the next: %v, want %v", name, got, want)
 		}
-	}
-	open := config.ResolvedPaletteCommand{Name: "open-repo-a/b", Command: "agenc mission new a/b"}
-	p := PlanFor(open)
-	p.Argv[0] = "x"
-	if PlanFor(open).Argv[0] != "agenc" {
-		t.Error("open-repo argv is shared")
 	}
 }
 
