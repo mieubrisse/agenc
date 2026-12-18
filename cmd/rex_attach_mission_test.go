@@ -121,11 +121,13 @@ func TestAttachMissionItems_ListsMissionsMostRecentFirst(t *testing.T) {
 	if first.Title != "fix the build" {
 		t.Errorf("title = %q, want the prompt with whitespace collapsed when there is no session name", first.Title)
 	}
-	if first.Subtitle != "b/y" {
-		t.Errorf("subtitle = %q, want the plain repo display", first.Subtitle)
+	// The status and short ID share the quieter second line with the repo,
+	// so nothing at the row's far end narrows the mission name.
+	if want := "b/y · ARCHIVED · " + newer.ShortID; first.Subtitle != want {
+		t.Errorf("subtitle = %q, want %q", first.Subtitle, want)
 	}
-	if !strings.Contains(first.Detail, "ARCHIVED") || !strings.Contains(first.Detail, newer.ShortID) {
-		t.Errorf("detail = %q, want the status and short ID", first.Detail)
+	if first.Detail != "" {
+		t.Errorf("detail = %q, want none so the title keeps the whole first line", first.Detail)
 	}
 	if got.Items[1].Title != "Older work" {
 		t.Errorf("second title = %q, want the session name", got.Items[1].Title)
@@ -290,5 +292,16 @@ func TestAttachMission_FailureIsReturnedAndPrintsNothing(t *testing.T) {
 	}
 	if h.stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want nothing", h.stdout.String())
+	}
+}
+
+func TestRexAttachItem_NoRepoShowsStatusAndShortID(t *testing.T) {
+	m := testMission(3, "Blank work", "", time.Now())
+	item := rexAttachItem(m, nil)
+	if want := "ARCHIVED · " + m.ShortID; item.Subtitle != want {
+		t.Errorf("subtitle = %q, want %q (no repo placeholder)", item.Subtitle, want)
+	}
+	if item.Detail != "" {
+		t.Errorf("detail = %q, want none", item.Detail)
 	}
 }

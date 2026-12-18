@@ -3993,7 +3993,7 @@ run_test_output_has_no_ansi "rex new-mission-items emits no ANSI" \
 # fzf picker colours. The pattern needs the stacktrace mission's subtitle, so
 # the check inspects a rendered repo, not just a list of blank missions.
 run_test_output_has_no_ansi "rex attach-mission-items emits no ANSI" \
-    '"subtitle":"[^"]*stacktrace[^"]*","detail":"[A-Z]+ · [0-9a-f]{8}"' \
+    '"subtitle":"[^"]*stacktrace[^"]* · [A-Z]+ · [0-9a-f]{8}"' \
     "${agenc_test}" rex attach-mission-items --
 
 # --query filters: a search for one mission's short ID lists it and leaves
@@ -4003,7 +4003,7 @@ run_test_output_has_no_ansi "rex attach-mission-items emits no ANSI" \
 # fail. The flag goes before "--", as the Lua's argv puts it.
 if [ -n "${model_short_id}" ] && [ -n "${default_model_short_id}" ]; then
     run_test_output_contains "rex attach-mission-items --query lists the match" \
-        "\"detail\":\"[A-Z]+ · ${model_short_id}\"" \
+        "\"subtitle\":\"([^\"]* · )?[A-Z]+ · ${model_short_id}\"" \
         "${agenc_test}" rex attach-mission-items --query="${model_short_id}" --
     run_test_output_lacks "rex attach-mission-items --query leaves out others" \
         "${default_model_short_id}" \
@@ -4021,7 +4021,7 @@ run_test_output_contains "rex attach-mission-items: a search with no hits is emp
 
 if [ -n "${model_short_id}" ]; then
     run_test_output_has_no_ansi "rex attach-mission-items --query emits no ANSI" \
-        "\"detail\":\"[A-Z]+ · ${model_short_id}\"" \
+        "\"subtitle\":\"([^\"]* · )?[A-Z]+ · ${model_short_id}\"" \
         "${agenc_test}" rex attach-mission-items --query="${model_short_id}" --
 else
     total=$((total + 1))

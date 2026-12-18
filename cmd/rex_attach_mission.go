@@ -227,15 +227,21 @@ func (a rexAttachMission) missionsFor(query string) ([]*database.Mission, error)
 	return matches, nil
 }
 
-// rexAttachItem is one picker row: the session name (else the prompt), the
-// repo, and the status with the short ID.
+// rexAttachItem is one picker row: the session name (else the prompt) on the
+// first line, and the repo, status and short ID on Rex's quieter second line.
+// Nothing goes in Detail: Rex draws it at the far end of the first line, where
+// it narrows a picker whose width only the Rex app sets, cutting off long
+// mission names.
 func rexAttachItem(m *database.Mission, cfg *config.AgencConfig) rexPaletteItem {
 	status := getMissionStatus(m.ID, m.Status, m.ClaudeState)
+	subtitle := string(status) + " · " + m.ShortID
+	if m.IsAdjutant || m.GitRepo != "" {
+		subtitle = formatRepoDisplay(m.GitRepo, m.IsAdjutant, cfg) + " · " + subtitle
+	}
 	return rexPaletteItem{
 		ID:       m.ID,
 		Title:    truncatePrompt(resolveSessionName(m), defaultPromptMaxLen),
-		Subtitle: formatRepoDisplay(m.GitRepo, m.IsAdjutant, cfg),
-		Detail:   string(status) + " · " + m.ShortID,
+		Subtitle: subtitle,
 	}
 }
 
