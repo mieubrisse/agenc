@@ -30,7 +30,10 @@ func (s *Server) handlePushEvent(w http.ResponseWriter, r *http.Request) error {
 	}
 
 	// Verify the repo library directory exists
-	repoDirpath := config.GetRepoDirpath(s.agencDirpath, repoName)
+	repoDirpath, err := mission.LibraryRepoDirpath(s.agencDirpath, repoName)
+	if err != nil {
+		return newHTTPError(http.StatusBadRequest, err.Error())
+	}
 	if _, err := os.Stat(repoDirpath); os.IsNotExist(err) {
 		return newHTTPError(http.StatusNotFound, "repo not found: "+repoName)
 	}
@@ -89,14 +92,17 @@ func (s *Server) handleMoveRepo(w http.ResponseWriter, r *http.Request) error {
 		return newHTTPError(http.StatusBadRequest, "new name is the same as the old name")
 	}
 
+	oldDirpath, newDirpath, err := s.moveRepoDirpaths(oldName, newName)
+	if err != nil {
+		return err
+	}
+
 	// Validate old repo exists on disk
-	oldDirpath := config.GetRepoDirpath(s.agencDirpath, oldName)
 	if _, err := os.Stat(oldDirpath); os.IsNotExist(err) {
 		return newHTTPErrorf(http.StatusNotFound, "repo not found: %s", oldName)
 	}
 
 	// Validate new name does not already exist on disk
-	newDirpath := config.GetRepoDirpath(s.agencDirpath, newName)
 	if _, err := os.Stat(newDirpath); err == nil {
 		return newHTTPErrorf(http.StatusConflict, "repo already exists at new name: %s", newName)
 	}
@@ -186,6 +192,21 @@ func (s *Server) handleMoveRepo(w http.ResponseWriter, r *http.Request) error {
 		"new_name": newName,
 	})
 	return nil
+}
+
+// moveRepoDirpaths returns the library paths of both names of a repo move.
+// Both names come from the request, so either one that is not a valid repo
+// name, or that would resolve outside the library, is a bad request.
+func (s *Server) moveRepoDirpaths(oldName string, newName string) (string, string, error) {
+	oldDirpath, err := mission.LibraryRepoDirpath(s.agencDirpath, oldName)
+	if err != nil {
+		return "", "", newHTTPError(http.StatusBadRequest, err.Error())
+	}
+	newDirpath, err := mission.LibraryRepoDirpath(s.agencDirpath, newName)
+	if err != nil {
+		return "", "", newHTTPError(http.StatusBadRequest, err.Error())
+	}
+	return oldDirpath, newDirpath, nil
 }
 
 // cleanupEmptyParentDirs walks up from dirpath, removing empty directories
@@ -290,7 +311,7 @@ func (s *Server) handleAddRepo(w http.ResponseWriter, r *http.Request) error {
 			"'%s' is not a valid repo reference; expected owner/repo, a URL, or a local path", req.Reference)
 	}
 
-	result, err := repo.ResolveAsRepoReference(s.agencDirpath, req.Reference, defaultGitHubUser)
+	result, err := repo.ResolveAsRepoReference(r.Context(), s.agencDirpath, req.Reference, defaultGitHubUser)
 	if err != nil {
 		return newHTTPErrorf(http.StatusBadRequest, "failed to resolve repo '%s': %v", req.Reference, err)
 	}
@@ -342,7 +363,10 @@ func (s *Server) handleRemoveRepo(w http.ResponseWriter, r *http.Request) error 
 		return newHTTPError(http.StatusBadRequest, "repo name is required")
 	}
 
-	repoDirpath := config.GetRepoDirpath(s.agencDirpath, repoName)
+	repoDirpath, err := mission.LibraryRepoDirpath(s.agencDirpath, repoName)
+	if err != nil {
+		return newHTTPError(http.StatusBadRequest, err.Error())
+	}
 	_, statErr := os.Stat(repoDirpath)
 	existsOnDisk := statErr == nil
 

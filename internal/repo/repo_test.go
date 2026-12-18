@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/odyssey/agenc/internal/config"
 )
 
 func TestFindReposOnDisk_Empty(t *testing.T) {
@@ -72,5 +74,40 @@ func TestFindReposOnDisk_MissingDir(t *testing.T) {
 	}
 	if len(repoNames) != 0 {
 		t.Errorf("expected empty slice, got %v", repoNames)
+	}
+}
+
+// A temporary clone directory (".<leaf>.clone-<random>") sits beside real
+// repos while a clone runs; it is not a repo.
+func TestFindReposOnDisk_SkipsInProgressClones(t *testing.T) {
+	reposDirpath := t.TempDir()
+	for _, rel := range []string{"github.com/owner/real", "github.com/owner/.x.clone-1"} {
+		if err := os.MkdirAll(filepath.Join(reposDirpath, rel), 0755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	repoNames, err := FindReposOnDisk(reposDirpath)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if len(repoNames) != 1 || repoNames[0] != "github.com/owner/real" {
+		t.Errorf("repos = %v, want only github.com/owner/real", repoNames)
+	}
+}
+
+// With no gh config and only an in-progress clone in the library, there is
+// no protocol preference to infer.
+func TestGetProtocolPreference_IgnoresInProgressClones(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	agencDirpath := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(config.GetReposDirpath(agencDirpath), "github.com", "owner", ".x.clone-1"), 0755); err != nil {
+		t.Fatal(err)
+	}
+	_, hasPreference, err := GetProtocolPreference(agencDirpath)
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if hasPreference {
+		t.Error("an in-progress clone counted as a repo in the library")
 	}
 }

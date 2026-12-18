@@ -219,6 +219,15 @@ func GetMissionWrapperLogFilepath(agencDirpath string, missionID string) string 
 	return filepath.Join(GetMissionDirpath(agencDirpath, missionID), WrapperLogFilename)
 }
 
+// IsLibraryRepoDirname reports whether name, a directory at the repo level of
+// the library (<repos>/<host>/<owner>/<name>), is a repo. Names starting with
+// "." are not: an in-progress clone's temporary directory is named
+// ".<leaf>.clone-<random>" (see mission.CloneIntoPlace), and it must never be
+// listed or picked as a repo.
+func IsLibraryRepoDirname(name string) bool {
+	return !strings.HasPrefix(name, ".")
+}
+
 // GetRepoDirpath returns the path to a specific repo directory.
 func GetRepoDirpath(agencDirpath string, repoName string) string {
 	return filepath.Join(GetReposDirpath(agencDirpath), repoName)

@@ -290,7 +290,8 @@ func cloneIntoConfigDir(configDirpath string, repoRef string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
 	defer cancel()
 
-	gitCmd := exec.CommandContext(ctx, "git", "clone", cloneURL, configDirpath)
+	// "--" ends git's options, so a cloneURL beginning with "-" is never one.
+	gitCmd := exec.CommandContext(ctx, "git", "clone", "--", cloneURL, configDirpath)
 	gitCmd.Stdout = os.Stdout
 	gitCmd.Stderr = os.Stderr
 	if err := gitCmd.Run(); err != nil {

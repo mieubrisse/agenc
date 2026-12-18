@@ -336,7 +336,8 @@ func classifyPushOutput(out string) pushResult {
 func (realGit) Clone(url, dir string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "clone", url, dir)
+	// "--" ends git's options, so a url beginning with "-" is never one.
+	cmd := exec.CommandContext(ctx, "git", "clone", "--", url, dir)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return stacktrace.Propagate(err, "git clone of '%v' into '%v' failed: %s", url, dir, strings.TrimSpace(string(out)))

@@ -1121,6 +1121,20 @@ run_test "repo mv nonexistent fails" \
     1 \
     "${agenc_test}" repo mv nonexistent/repo foo/bar
 
+# A repo name becomes a path under the repo library, so a '..' component must
+# be refused, naming the bad component, before anything is cloned or created.
+total=$((total + 1))
+printf "  %-50s " "repo add rejects a '..' repo name..."
+traversal_exit=0
+traversal_output="$("${agenc_test}" repo add owner/.. 2>&1)" || traversal_exit=$?
+if [ "${traversal_exit}" -ne 0 ] && text_matches "${traversal_output}" -F -- "repo '..' is not a valid GitHub name"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${traversal_exit}): ${traversal_output}"
+    failed=$((failed + 1))
+fi
+
 run_test "repo rm cleans up renamed repo" \
     0 \
     "${agenc_test}" repo rm github.com/mieubrisse/stacktrace-renamed

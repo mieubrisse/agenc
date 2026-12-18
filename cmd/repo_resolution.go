@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"bufio"
+	"context"
 	"fmt"
 	"os"
 	"strings"
@@ -51,7 +52,7 @@ func resolveAsRepoReferenceWithPrompt(input string, defaultGitHubUser string) (*
 
 	// For local paths, delegate directly (no protocol preference needed)
 	if repo.IsLocalPath(input) {
-		return repo.ResolveAsRepoReference(agencDirpath, input, defaultGitHubUser)
+		return repo.ResolveAsRepoReference(context.Background(), agencDirpath, input, defaultGitHubUser)
 	}
 
 	// For remote references, check if we need to prompt for protocol preference
@@ -71,7 +72,7 @@ func resolveAsRepoReferenceWithPrompt(input string, defaultGitHubUser string) (*
 	}
 
 	// Preference exists, let the library handle it
-	return repo.ResolveAsRepoReference(agencDirpath, input, defaultGitHubUser)
+	return repo.ResolveAsRepoReference(context.Background(), agencDirpath, input, defaultGitHubUser)
 }
 
 // resolveWithProtocol resolves a remote repo reference with an explicit protocol preference.
@@ -89,7 +90,7 @@ func resolveWithProtocol(ref string, defaultOwner string, preferSSH bool) (*repo
 	cloneDirpath := config.GetRepoDirpath(agencDirpath, repoName)
 	wasNewlyCloned := false
 	if _, statErr := os.Stat(cloneDirpath); os.IsNotExist(statErr) {
-		if _, cloneErr := mission.EnsureRepoClone(agencDirpath, repoName, cloneURL); cloneErr != nil {
+		if _, cloneErr := mission.EnsureRepoClone(context.Background(), agencDirpath, repoName, cloneURL); cloneErr != nil {
 			return nil, stacktrace.Propagate(cloneErr, "failed to clone '%s'", repoName)
 		}
 		wasNewlyCloned = true

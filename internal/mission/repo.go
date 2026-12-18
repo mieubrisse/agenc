@@ -3,6 +3,7 @@ package mission
 import (
 	"context"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/exec"
@@ -10,8 +11,10 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"syscall"
 	"time"
 
+	"github.com/mattn/go-isatty"
 	"github.com/mieubrisse/stacktrace"
 
 	"github.com/odyssey/agenc/internal/config"
@@ -239,14 +242,13 @@ var githubSSHProtoRegex = regexp.MustCompile(`^ssh://git@github\.com/([^/]+)/([^
 func ParseGitHubRemoteURL(remoteURL string) (string, error) {
 	remoteURL = strings.TrimSpace(remoteURL)
 
-	if m := githubSSHRegex.FindStringSubmatch(remoteURL); m != nil {
-		return fmt.Sprintf("github.com/%s/%s", m[1], m[2]), nil
-	}
-	if m := githubHTTPSRegex.FindStringSubmatch(remoteURL); m != nil {
-		return fmt.Sprintf("github.com/%s/%s", m[1], m[2]), nil
-	}
-	if m := githubSSHProtoRegex.FindStringSubmatch(remoteURL); m != nil {
-		return fmt.Sprintf("github.com/%s/%s", m[1], m[2]), nil
+	for _, re := range []*regexp.Regexp{githubSSHRegex, githubHTTPSRegex, githubSSHProtoRegex} {
+		if m := re.FindStringSubmatch(remoteURL); m != nil {
+			if err := validateOwnerAndRepo(m[1], m[2]); err != nil {
+				return "", stacktrace.NewError("remote URL '%s' does not name a GitHub repository: %v", remoteURL, err)
+			}
+			return fmt.Sprintf("github.com/%s/%s", m[1], m[2]), nil
+		}
 	}
 
 	return "", stacktrace.NewError("remote URL '%s' is not a GitHub URL; only GitHub repositories are supported", remoteURL)
@@ -269,36 +271,120 @@ func ExtractGitHubRepoName(repoDirpath string) (string, error) {
 	return ParseGitHubRemoteURL(strings.TrimSpace(string(output)))
 }
 
+// cloneWaitDelay bounds how long Run waits, once git has been killed, for a
+// non-*os.File output writer's copy to finish. With such a writer (the
+// server's log buffer) exec copies through a pipe, and a helper git started
+// can hold that pipe open after git itself is gone. An *os.File writer is
+// handed to git directly, so there is no pipe to wait on and this only bounds
+// the wait for the kill to take effect.
+const cloneWaitDelay = 2 * time.Second
+
+// stdinIsTerminal reports whether this process's stdin is a terminal. A
+// variable so tests can fix the answer.
+var stdinIsTerminal = func() bool { return isTerminalFile(os.Stdin) }
+
+// isTerminalFile reports whether f is a terminal.
+func isTerminalFile(f *os.File) bool {
+	return isatty.IsTerminal(f.Fd())
+}
+
+// cloneInOwnProcessGroup decides whether git clone runs in a process group of
+// its own. A person at a terminal needs git in the foreground group: git reads
+// credential, ssh host-key and passphrase prompts from /dev/tty, and a
+// background group gets SIGTTIN instead, so the clone would hang until its
+// timeout; and Ctrl-C reaches only the foreground group. Without a terminal
+// (Rex exec, the server) nothing can prompt, and an own group lets a cancel
+// kill git's helpers too, so none outlives the caller.
+func cloneInOwnProcessGroup(stdinIsTerminal bool) bool {
+	return !stdinIsTerminal
+}
+
 // EnsureRepoClone clones the repo into $AGENC_DIRPATH/repos/ if not already
 // present. Uses the provided cloneURL for the clone. Returns the clone
 // directory path.
-func EnsureRepoClone(agencDirpath string, repoName string, cloneURL string) (string, error) {
-	cloneDirpath := config.GetRepoDirpath(agencDirpath, repoName)
+//
+// The clone goes through CloneIntoPlace, so the final path only ever holds a
+// complete clone and cancelling ctx stops the clone. git's stdout goes to this
+// process's stderr, so clone progress never reaches machine-readable stdout.
+// The clone is also bounded by gitOperationTimeout.
+func EnsureRepoClone(ctx context.Context, agencDirpath string, repoName string, cloneURL string) (string, error) {
+	cloneDirpath, err := LibraryRepoDirpath(agencDirpath, repoName)
+	if err != nil {
+		return "", err
+	}
 
 	// If already cloned, return immediately
 	if _, err := os.Stat(cloneDirpath); err == nil {
 		return cloneDirpath, nil
 	}
 
-	// Create intermediate directories then remove the leaf so git clone can create it
-	if err := os.MkdirAll(cloneDirpath, 0755); err != nil {
-		return "", stacktrace.Propagate(err, "failed to create directory '%s'", cloneDirpath)
+	if err := CloneIntoPlace(ctx, cloneDirpath, cloneURL, gitOperationTimeout, os.Stderr); err != nil {
+		return "", err
 	}
-	if err := os.Remove(cloneDirpath); err != nil {
-		return "", stacktrace.Propagate(err, "failed to remove placeholder directory '%s'", cloneDirpath)
+	return cloneDirpath, nil
+}
+
+// CloneIntoPlace clones cloneURL so that it ends up at cloneDirpath, which only
+// ever holds a complete clone: git clones into a temporary sibling directory
+// (named ".<leaf>.clone-<random>", which the repo-library walkers skip), and
+// that is renamed into place only after git succeeds. If a concurrent clone
+// puts cloneDirpath in place first, this one deletes its copy and returns nil.
+// On any failure the temporary directory is removed.
+//
+// git's stdout and stderr both go to output. The clone stops when ctx is done
+// or timeout passes. Without a terminal, git runs in its own process group and
+// the whole group is killed (see cloneInOwnProcessGroup).
+func CloneIntoPlace(ctx context.Context, cloneDirpath string, cloneURL string, timeout time.Duration, output io.Writer) error {
+	parentDirpath := filepath.Dir(cloneDirpath)
+	if err := os.MkdirAll(parentDirpath, 0755); err != nil {
+		return stacktrace.Propagate(err, "failed to create directory '%s'", parentDirpath)
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
+	tempDirpath, err := os.MkdirTemp(parentDirpath, "."+filepath.Base(cloneDirpath)+".clone-")
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to create a temporary clone directory in '%s'", parentDirpath)
+	}
+	// Removes the temporary directory on every path that does not rename it
+	// into place; after a successful rename it no longer exists.
+	defer func() { _ = os.RemoveAll(tempDirpath) }()
+	// MkdirTemp makes the directory 0700; it becomes the library repo's root,
+	// whose mode is copied into missions, so give it an ordinary mode.
+	if err := os.Chmod(tempDirpath, 0755); err != nil {
+		return stacktrace.Propagate(err, "failed to set the mode of '%s'", tempDirpath)
+	}
+
+	cloneCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	gitCmd := exec.CommandContext(ctx, "git", "clone", cloneURL, cloneDirpath)
-	gitCmd.Stdout = os.Stdout
-	gitCmd.Stderr = os.Stderr
+	// "--" ends git's options, so a cloneURL beginning with "-" (for example
+	// "--upload-pack=<cmd>") is taken as a repository, never as an option.
+	gitCmd := exec.CommandContext(cloneCtx, "git", "clone", "--", cloneURL, tempDirpath)
+	gitCmd.Stdout = output
+	gitCmd.Stderr = output
+	if cloneInOwnProcessGroup(stdinIsTerminal()) {
+		// AgenC builds for darwin and linux only (.goreleaser.yaml).
+		gitCmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		gitCmd.Cancel = func() error { return syscall.Kill(-gitCmd.Process.Pid, syscall.SIGKILL) }
+	}
+	gitCmd.WaitDelay = cloneWaitDelay
 	if err := gitCmd.Run(); err != nil {
-		return "", stacktrace.Propagate(err, "failed to clone '%s'", cloneURL)
+		if ctxErr := cloneCtx.Err(); ctxErr != nil {
+			return stacktrace.Propagate(ctxErr, "clone of '%s' stopped: %v", cloneURL, err)
+		}
+		return stacktrace.Propagate(err, "failed to clone '%s'", cloneURL)
 	}
 
-	return cloneDirpath, nil
+	// A concurrent clone may have finished first; keep its copy.
+	if _, err := os.Stat(cloneDirpath); err == nil {
+		return nil
+	}
+	if err := os.Rename(tempDirpath, cloneDirpath); err != nil {
+		if _, statErr := os.Stat(cloneDirpath); statErr == nil {
+			return nil
+		}
+		return stacktrace.Propagate(err, "failed to move the clone of '%s' into place", cloneURL)
+	}
+	return nil
 }
 
 // ParseRepoReference parses a repository reference in the format "owner/repo",
@@ -314,22 +400,26 @@ func EnsureRepoClone(agencDirpath string, repoName string, cloneURL string) (str
 //   - If an HTTPS URL is provided, returns HTTPS clone URL
 //   - If just "owner/repo" is provided, uses preferSSH to decide (true = SSH, false = HTTPS)
 func ParseRepoReference(ref string, preferSSH bool, defaultOwner string) (repoName string, cloneURL string, err error) {
+	originalRef := ref
+	invalidName := func(nameErr error) error {
+		return stacktrace.NewError("invalid repo reference '%s': %v", originalRef, nameErr)
+	}
+
 	// Expand shorthand if it's a single word and defaultOwner is set
 	if defaultOwner != "" && !strings.Contains(ref, "/") {
 		ref = defaultOwner + "/" + ref
 	}
 	// Check for SSH URL formats first
-	if m := githubSSHRegex.FindStringSubmatch(ref); m != nil {
-		owner, repo := m[1], m[2]
-		repoName = fmt.Sprintf("github.com/%s/%s", owner, repo)
-		cloneURL = fmt.Sprintf("git@github.com:%s/%s.git", owner, repo)
-		return repoName, cloneURL, nil
-	}
-	if m := githubSSHProtoRegex.FindStringSubmatch(ref); m != nil {
-		owner, repo := m[1], m[2]
-		repoName = fmt.Sprintf("github.com/%s/%s", owner, repo)
-		cloneURL = fmt.Sprintf("git@github.com:%s/%s.git", owner, repo)
-		return repoName, cloneURL, nil
+	for _, re := range []*regexp.Regexp{githubSSHRegex, githubSSHProtoRegex} {
+		if m := re.FindStringSubmatch(ref); m != nil {
+			owner, repo := m[1], m[2]
+			if err := validateOwnerAndRepo(owner, repo); err != nil {
+				return "", "", invalidName(err)
+			}
+			repoName = fmt.Sprintf("github.com/%s/%s", owner, repo)
+			cloneURL = fmt.Sprintf("git@github.com:%s/%s.git", owner, repo)
+			return repoName, cloneURL, nil
+		}
 	}
 
 	// Check for HTTPS URL format
@@ -343,6 +433,9 @@ func ParseRepoReference(ref string, preferSSH bool, defaultOwner string) (repoNa
 		segments := strings.SplitN(ref, "/", 4)
 		if len(segments) >= 3 {
 			owner, repo := segments[1], segments[2]
+			if err := validateOwnerAndRepo(owner, repo); err != nil {
+				return "", "", invalidName(err)
+			}
 			repoName = fmt.Sprintf("github.com/%s/%s", owner, repo)
 			cloneURL = fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
 			return repoName, cloneURL, nil
@@ -367,8 +460,8 @@ func ParseRepoReference(ref string, preferSSH bool, defaultOwner string) (repoNa
 		return "", "", stacktrace.NewError("invalid repo reference '%s'; expected 'owner/repo', 'github.com/owner/repo', or a GitHub URL", ref)
 	}
 
-	if owner == "" || repo == "" {
-		return "", "", stacktrace.NewError("invalid repo reference '%s'; owner and repo must be non-empty", ref)
+	if err := validateOwnerAndRepo(owner, repo); err != nil {
+		return "", "", invalidName(err)
 	}
 
 	repoName = fmt.Sprintf("github.com/%s/%s", owner, repo)
@@ -378,6 +471,64 @@ func ParseRepoReference(ref string, preferSSH bool, defaultOwner string) (repoNa
 		cloneURL = fmt.Sprintf("https://github.com/%s/%s.git", owner, repo)
 	}
 	return repoName, cloneURL, nil
+}
+
+// gitHubNameRegex matches the characters GitHub allows in an owner or repo
+// name: ASCII letters, digits, '-', '_' and '.'.
+var gitHubNameRegex = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
+
+// validateGitHubName reports whether name, the kind component ("owner", "repo"
+// or "host") of a repo name, is safe to use as one path segment of the repo
+// library and as part of a clone URL. Beyond GitHub's character set it rejects
+// "." and "..", which would move the library path, and a leading '-', which git
+// could read as an option. A leading '.' is otherwise valid (".github").
+func validateGitHubName(kind string, name string) error {
+	if name == "." || name == ".." || strings.HasPrefix(name, "-") || !gitHubNameRegex.MatchString(name) {
+		return fmt.Errorf("%s '%s' is not a valid GitHub name", kind, name)
+	}
+	return nil
+}
+
+// validateOwnerAndRepo applies validateGitHubName to both components of a
+// GitHub repository, owner first.
+func validateOwnerAndRepo(owner string, repo string) error {
+	if err := validateGitHubName("owner", owner); err != nil {
+		return err
+	}
+	return validateGitHubName("repo", repo)
+}
+
+// ValidateRepoName checks that repoName is a canonical library repo name,
+// "<host>/<owner>/<repo>", whose every component passes validateGitHubName.
+// Use it on any repo name that arrives from outside the process (a request
+// path or body) before building a path from it.
+func ValidateRepoName(repoName string) error {
+	parts := strings.Split(repoName, "/")
+	if len(parts) != 3 {
+		return stacktrace.NewError("invalid repo name '%s'; expected 'host/owner/repo'", repoName)
+	}
+	for i, kind := range []string{"host", "owner", "repo"} {
+		if err := validateGitHubName(kind, parts[i]); err != nil {
+			return stacktrace.NewError("invalid repo name '%s': %v", repoName, err)
+		}
+	}
+	return nil
+}
+
+// LibraryRepoDirpath returns the repo library path for repoName after checking
+// that the name is valid (ValidateRepoName) and that the cleaned path lies
+// inside the library root. Filesystem operations on a library repo whose name
+// came from input go through this rather than config.GetRepoDirpath.
+func LibraryRepoDirpath(agencDirpath string, repoName string) (string, error) {
+	if err := ValidateRepoName(repoName); err != nil {
+		return "", err
+	}
+	reposDirpath := filepath.Clean(config.GetReposDirpath(agencDirpath))
+	repoDirpath := filepath.Clean(config.GetRepoDirpath(agencDirpath, repoName))
+	if !strings.HasPrefix(repoDirpath, reposDirpath+string(os.PathSeparator)) {
+		return "", stacktrace.NewError("repo name '%s' resolves outside the repo library '%s'", repoName, reposDirpath)
+	}
+	return repoDirpath, nil
 }
 
 // ResolveRepoCloneDirpath returns the agenc-owned clone path for a
@@ -416,7 +567,7 @@ func DetectPreferredProtocol(agencDirpath string) bool {
 			}
 			repos, _ := os.ReadDir(filepath.Join(reposDirpath, host.Name(), owner.Name()))
 			for _, repo := range repos {
-				if !repo.IsDir() {
+				if !repo.IsDir() || !config.IsLibraryRepoDirname(repo.Name()) {
 					continue
 				}
 				repoDirpath := filepath.Join(reposDirpath, host.Name(), owner.Name(), repo.Name())

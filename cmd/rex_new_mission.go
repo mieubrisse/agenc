@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -91,8 +93,9 @@ type rexNewMission struct {
 	agencDirpath string
 	// listRepos returns the library's repo names.
 	listRepos func() []string
-	// resolveReference turns a repo reference into a library repo name.
-	resolveReference func(input string) (string, error)
+	// resolveReference turns a repo reference into a library repo name,
+	// giving up when ctx is done.
+	resolveReference func(ctx context.Context, input string) (string, error)
 	// resolveTimeout bounds resolveReference; see rexReferenceResolveTimeout.
 	resolveTimeout time.Duration
 	create         func(server.CreateMissionRequest) (*server.MissionResponse, error)
@@ -110,8 +113,8 @@ func newRexNewMission() rexNewMission {
 			}
 			return names
 		},
-		resolveReference: func(input string) (string, error) {
-			result, err := repo.ResolveAsRepoReference(agencDirpath, input, repo.GetDefaultGitHubUser())
+		resolveReference: func(ctx context.Context, input string) (string, error) {
+			result, err := repo.ResolveAsRepoReference(ctx, agencDirpath, input, repo.GetDefaultGitHubUser())
 			if err != nil {
 				return "", err
 			}
@@ -227,29 +230,23 @@ func (n rexNewMission) specFor(choice string) (rex.CreateSpec, error) {
 	return rex.CreateSpec{}, fmt.Errorf("Unknown New Mission choice: %s", choice) //nolint:staticcheck // ST1005: user-facing message, shown verbatim
 }
 
-// resolveWithinTimeout runs resolveReference but gives up after
-// n.resolveTimeout. ResolveAsRepoReference takes no context, so it runs in a
-// goroutine that is abandoned on timeout. A git clone it started is a separate
-// process and keeps running after this command exits; a try made before that
-// clone finishes can find the repo directory already present but incomplete.
+// resolveWithinTimeout runs resolveReference under a context that expires
+// after n.resolveTimeout. Expiry stops any git clone the resolve started (see
+// mission.EnsureRepoClone), so nothing outlives this command and no partial
+// clone is left at the library path.
 func (n rexNewMission) resolveWithinTimeout(input string) (string, error) {
-	type result struct {
-		name string
-		err  error
+	ctx, cancel := context.WithTimeout(context.Background(), n.resolveTimeout)
+	defer cancel()
+	name, err := n.resolveReference(ctx, input)
+	if err != nil {
+		// The resolve's errors do not all wrap ctx's (stacktrace has no
+		// Unwrap), so ctx itself says whether the time ran out.
+		if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", fmt.Errorf("Fetching %s took too long; try again.", input) //nolint:staticcheck // ST1005: user-facing message, shown verbatim
+		}
+		return "", err
 	}
-	done := make(chan result, 1)
-	go func() {
-		name, err := n.resolveReference(input)
-		done <- result{name, err}
-	}()
-	timer := time.NewTimer(n.resolveTimeout)
-	defer timer.Stop()
-	select {
-	case r := <-done:
-		return r.name, r.err
-	case <-timer.C:
-		return "", fmt.Errorf("Fetching %s took too long; try again.", input) //nolint:staticcheck // ST1005: user-facing message, shown verbatim
-	}
+	return name, nil
 }
 
 // createMission creates the mission for choice on behalf of the caller in

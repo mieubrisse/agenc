@@ -11,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/odyssey/agenc/internal/config"
 )
 
 // discardLogger satisfies the copy functions' logger parameter in tests, where
@@ -612,5 +614,135 @@ func TestCopyAgentDir_MissingSourceIsNoOp(t *testing.T) {
 
 	if _, err := os.Stat(dstDirpath); !os.IsNotExist(err) {
 		t.Errorf("expected destination not to be created, got err = %v", err)
+	}
+}
+
+// TestParseRepoReference_ValidatesNames pins that every form ParseRepoReference
+// accepts rejects an owner or repo that is not a valid GitHub name. The repo
+// name becomes a path under the repo library, so "..", "." or a separator-like
+// character would let a reference escape it, and a leading "-" would let the
+// clone URL be read as a git option.
+func TestParseRepoReference_ValidatesNames(t *testing.T) {
+	tests := []struct {
+		name         string
+		ref          string
+		defaultOwner string
+		// wantErrPart is a substring the error must contain; empty means the
+		// reference must parse.
+		wantErrPart  string
+		wantRepoName string
+	}{
+		// Valid names, including a leading dot that is not "." or "..".
+		{name: "dot inside repo", ref: "owner/my.repo", wantRepoName: "github.com/owner/my.repo"},
+		{name: "dash and underscore", ref: "owner/a-b_c", wantRepoName: "github.com/owner/a-b_c"},
+		{name: "leading dot repo", ref: "owner/.github", wantRepoName: "github.com/owner/.github"},
+		{name: "bare leading dot repo", ref: ".github", defaultOwner: "owner", wantRepoName: "github.com/owner/.github"},
+		{name: "digits", ref: "0wner9/r3po", wantRepoName: "github.com/0wner9/r3po"},
+		{name: "https leading dot", ref: "https://github.com/owner/.github", wantRepoName: "github.com/owner/.github"},
+
+		// Shorthand owner/repo.
+		{name: "owner dotdot", ref: "../x", wantErrPart: "owner '..' is not a valid GitHub name"},
+		{name: "repo dotdot", ref: "owner/..", wantErrPart: "repo '..' is not a valid GitHub name"},
+		{name: "owner dot", ref: "./x", wantErrPart: "owner '.' is not a valid GitHub name"},
+		{name: "repo dot", ref: "owner/.", wantErrPart: "repo '.' is not a valid GitHub name"},
+		{name: "owner leading dash", ref: "-x/repo", wantErrPart: "owner '-x' is not a valid GitHub name"},
+		{name: "repo leading dash", ref: "owner/-x", wantErrPart: "repo '-x' is not a valid GitHub name"},
+		{name: "repo with space", ref: "owner/my repo", wantErrPart: "repo 'my repo' is not a valid GitHub name"},
+		{name: "repo with semicolon", ref: "owner/a;b", wantErrPart: "repo 'a;b' is not a valid GitHub name"},
+		{name: "repo with backslash", ref: `owner/a\b`, wantErrPart: `repo 'a\b' is not a valid GitHub name`},
+
+		// github.com/owner/repo.
+		{name: "host form owner dotdot", ref: "github.com/../x", wantErrPart: "owner '..' is not a valid GitHub name"},
+		{name: "host form repo dotdot", ref: "github.com/owner/..", wantErrPart: "repo '..' is not a valid GitHub name"},
+
+		// Bare repo with a default owner.
+		{name: "bare dotdot", ref: "..", defaultOwner: "owner", wantErrPart: "repo '..' is not a valid GitHub name"},
+		{name: "bare leading dash", ref: "-x", defaultOwner: "owner", wantErrPart: "repo '-x' is not a valid GitHub name"},
+		{name: "bare with bad default owner", ref: "repo", defaultOwner: "..", wantErrPart: "owner '..' is not a valid GitHub name"},
+
+		// HTTPS URLs.
+		{name: "https owner dotdot", ref: "https://github.com/../x", wantErrPart: "owner '..' is not a valid GitHub name"},
+		{name: "https repo dotdot", ref: "https://github.com/owner/..", wantErrPart: "repo '..' is not a valid GitHub name"},
+		{name: "https a/b/../c keeps only owner/repo", ref: "https://github.com/a/b/../c", wantRepoName: "github.com/a/b"},
+		{name: "https repo semicolon", ref: "https://github.com/owner/a;b", wantErrPart: "repo 'a;b' is not a valid GitHub name"},
+		{name: "https empty repo after .git", ref: "https://github.com/owner/.git", wantErrPart: "repo '' is not a valid GitHub name"},
+
+		// SSH URLs.
+		{name: "ssh owner dotdot", ref: "git@github.com:../x.git", wantErrPart: "owner '..' is not a valid GitHub name"},
+		{name: "ssh repo dotdot", ref: "git@github.com:owner/...git", wantErrPart: "repo '..' is not a valid GitHub name"},
+		{name: "ssh owner leading dash", ref: "git@github.com:-x/repo.git", wantErrPart: "owner '-x' is not a valid GitHub name"},
+		{name: "ssh proto repo dotdot", ref: "ssh://git@github.com/owner/..", wantErrPart: "repo '..' is not a valid GitHub name"},
+		{name: "ssh proto repo space", ref: "ssh://git@github.com/owner/a b", wantErrPart: "repo 'a b' is not a valid GitHub name"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			repoName, _, err := ParseRepoReference(tt.ref, false, tt.defaultOwner)
+			if tt.wantErrPart != "" {
+				if err == nil {
+					t.Fatalf("ParseRepoReference(%q) = %q, want an error containing %q", tt.ref, repoName, tt.wantErrPart)
+				}
+				if !strings.Contains(err.Error(), tt.wantErrPart) {
+					t.Errorf("ParseRepoReference(%q) error = %q, want it to contain %q", tt.ref, err.Error(), tt.wantErrPart)
+				}
+				wantPrefix := "invalid repo reference '" + tt.ref + "'"
+				if !strings.Contains(err.Error(), wantPrefix) {
+					t.Errorf("ParseRepoReference(%q) error = %q, want it to name the reference as given (%q)", tt.ref, err.Error(), wantPrefix)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ParseRepoReference(%q) unexpected error: %v", tt.ref, err)
+			}
+			if repoName != tt.wantRepoName {
+				t.Errorf("ParseRepoReference(%q) repoName = %q, want %q", tt.ref, repoName, tt.wantRepoName)
+			}
+		})
+	}
+}
+
+// TestParseGitHubRemoteURL_ValidatesNames pins that a remote URL read from a
+// local repo's origin is held to the same name rules as a typed reference.
+func TestParseGitHubRemoteURL_ValidatesNames(t *testing.T) {
+	for _, remoteURL := range []string{
+		"git@github.com:../x.git",
+		"https://github.com/owner/..",
+		"ssh://git@github.com/-x/repo.git",
+	} {
+		if got, err := ParseGitHubRemoteURL(remoteURL); err == nil {
+			t.Errorf("ParseGitHubRemoteURL(%q) = %q, want an error", remoteURL, got)
+		} else if !strings.Contains(err.Error(), "is not a valid GitHub name") {
+			t.Errorf("ParseGitHubRemoteURL(%q) error = %q, want it to name the bad component", remoteURL, err.Error())
+		}
+	}
+	if got, err := ParseGitHubRemoteURL("git@github.com:owner/.github.git"); err != nil || got != "github.com/owner/.github" {
+		t.Errorf("ParseGitHubRemoteURL(.github) = %q, %v; want github.com/owner/.github", got, err)
+	}
+}
+
+// TestLibraryRepoDirpath pins the guard every library filesystem operation on
+// a request-supplied repo name goes through.
+func TestLibraryRepoDirpath(t *testing.T) {
+	agencDirpath := t.TempDir()
+	got, err := LibraryRepoDirpath(agencDirpath, "github.com/owner/.github")
+	if err != nil {
+		t.Fatalf("LibraryRepoDirpath(valid) error: %v", err)
+	}
+	if want := config.GetRepoDirpath(agencDirpath, "github.com/owner/.github"); got != want {
+		t.Errorf("LibraryRepoDirpath(valid) = %q, want %q", got, want)
+	}
+	for _, repoName := range []string{
+		"github.com/../x",
+		"github.com/owner/..",
+		"../../etc/passwd",
+		"github.com/owner/repo/extra",
+		"owner/repo",
+		"/abs/path/x",
+		"github.com/owner/-x",
+		"",
+	} {
+		if got, err := LibraryRepoDirpath(agencDirpath, repoName); err == nil {
+			t.Errorf("LibraryRepoDirpath(%q) = %q, want an error", repoName, got)
+		}
 	}
 }

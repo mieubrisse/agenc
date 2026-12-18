@@ -568,7 +568,13 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 	gitRepoName := req.Repo
 	var gitCloneDirpath string
 	if gitRepoName != "" {
-		gitCloneDirpath = config.GetRepoDirpath(s.agencDirpath, gitRepoName)
+		// The library path gets git fetch, git reset --hard and a copy into the
+		// mission, so a name that would leave the library is refused.
+		var err error
+		gitCloneDirpath, err = mission.LibraryRepoDirpath(s.agencDirpath, gitRepoName)
+		if err != nil {
+			return newHTTPError(http.StatusBadRequest, err.Error())
+		}
 	}
 
 	// Create database record

@@ -6,6 +6,8 @@ import (
 	"sort"
 
 	"github.com/mieubrisse/stacktrace"
+
+	"github.com/odyssey/agenc/internal/config"
 )
 
 // FindReposOnDisk scans a repos directory for cloned repositories and returns
@@ -32,6 +34,9 @@ func FindReposOnDisk(reposDirpath string) ([]string, error) {
 				return nil, err
 			}
 			for _, repo := range repos {
+				if !config.IsLibraryRepoDirname(repo) {
+					continue
+				}
 				repoNames = append(repoNames, filepath.Join(host, owner, repo))
 			}
 		}

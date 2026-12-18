@@ -2,8 +2,10 @@ package cmd
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -28,7 +30,7 @@ func newNewMissionHarness(t *testing.T) *newMissionHarness {
 		// temporary config.
 		agencDirpath: os.Getenv("AGENC_DIRPATH"),
 		listRepos:    func() []string { return []string{"github.com/a/x", "github.com/b/y"} },
-		resolveReference: func(input string) (string, error) {
+		resolveReference: func(_ context.Context, input string) (string, error) {
 			return "github.com/resolved/" + input, nil
 		},
 		resolveTimeout: time.Minute,
@@ -192,7 +194,7 @@ func TestCreateMission_PrintsLocationForBlock(t *testing.T) {
 
 func TestCreateMission_ResolveErrorCreatesNothing(t *testing.T) {
 	h := newNewMissionHarness(t)
-	h.n.resolveReference = func(string) (string, error) { return "", errors.New("no such repo") }
+	h.n.resolveReference = func(context.Context, string) (string, error) { return "", errors.New("no such repo") }
 	if err := h.n.createMission("github:a/b", "block:abc"); err == nil {
 		t.Fatal("want an error")
 	}
@@ -207,9 +209,17 @@ func TestCreateMission_SlowResolveTimesOut(t *testing.T) {
 	h := newNewMissionHarness(t)
 	release := make(chan struct{})
 	defer close(release)
-	h.n.resolveReference = func(input string) (string, error) {
-		<-release
-		return "github.com/resolved/" + input, nil
+	resolveCtx := make(chan context.Context, 1)
+	h.n.resolveReference = func(ctx context.Context, input string) (string, error) {
+		resolveCtx <- ctx
+		select {
+		case <-ctx.Done():
+			// As mission.EnsureRepoClone does: the context's error,
+			// wrapped by a library that does not unwrap.
+			return "", fmt.Errorf("clone stopped: %v", ctx.Err())
+		case <-release:
+			return "github.com/resolved/" + input, nil
+		}
 	}
 	h.n.resolveTimeout = 20 * time.Millisecond
 	start := time.Now()
@@ -222,6 +232,16 @@ func TestCreateMission_SlowResolveTimesOut(t *testing.T) {
 	}
 	if len(h.created) != 0 || h.stdout.Len() != 0 {
 		t.Errorf("created %v, stdout %q", h.created, h.stdout.String())
+	}
+	// The resolve was told to stop, so a clone it started does not outlive
+	// this command.
+	select {
+	case ctx := <-resolveCtx:
+		if ctx.Err() == nil {
+			t.Error("the resolve's context is still live after the timeout")
+		}
+	default:
+		t.Error("resolveReference was never called")
 	}
 }
 

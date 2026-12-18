@@ -1,9 +1,9 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
@@ -107,26 +107,25 @@ func (s *Server) runRepoUpdateCycle(ctx context.Context) {
 	}
 }
 
-// ensureRepoCloned clones the repo if it doesn't already exist. Unlike
-// mission.EnsureRepoClone, this uses CombinedOutput and logs instead of
-// writing to stdout/stderr.
+// ensureRepoCloned clones the repo if it doesn't already exist, through
+// mission.CloneIntoPlace so the library path never holds a partial clone.
+// Unlike mission.EnsureRepoClone, git's output is captured and logged when the
+// clone fails, never printed.
 func (s *Server) ensureRepoCloned(ctx context.Context, repoName string, cloneURL string) error {
-	cloneDirpath := config.GetRepoDirpath(s.agencDirpath, repoName)
+	cloneDirpath, err := mission.LibraryRepoDirpath(s.agencDirpath, repoName)
+	if err != nil {
+		return err
+	}
 
+	// Checked here, not only inside CloneIntoPlace, so the first-clone hook
+	// below is queued only for a new clone.
 	if _, err := os.Stat(cloneDirpath); err == nil {
 		return nil
 	}
 
-	if err := os.MkdirAll(cloneDirpath, 0755); err != nil {
-		return err
-	}
-	if err := os.Remove(cloneDirpath); err != nil {
-		return err
-	}
-
-	gitCmd := exec.CommandContext(ctx, "git", "clone", cloneURL, cloneDirpath)
-	if output, err := gitCmd.CombinedOutput(); err != nil {
-		s.logger.Printf("Repo update: git clone output for '%s': %s", repoName, strings.TrimSpace(string(output)))
+	var output bytes.Buffer
+	if err := mission.CloneIntoPlace(ctx, cloneDirpath, cloneURL, gitOperationTimeout, &output); err != nil {
+		s.logger.Printf("Repo update: git clone output for '%s': %s", repoName, strings.TrimSpace(output.String()))
 		return err
 	}
 

@@ -95,21 +95,22 @@ func IsLocalPath(s string) bool {
 }
 
 // ResolveAsRepoReference resolves input that looks like a repo reference.
-// Clones the repo into $AGENC_DIRPATH/repos/ if not already present.
+// Clones the repo into $AGENC_DIRPATH/repos/ if not already present;
+// cancelling ctx stops that clone.
 // If defaultGitHubUser is set and input is a single word, expands to "defaultGitHubUser/input".
-func ResolveAsRepoReference(agencDirpath string, input string, defaultGitHubUser string) (*RepoResolutionResult, error) {
+func ResolveAsRepoReference(ctx context.Context, agencDirpath string, input string, defaultGitHubUser string) (*RepoResolutionResult, error) {
 	// Local filesystem path
 	if IsLocalPath(input) {
-		return resolveLocalPathRepo(agencDirpath, input)
+		return resolveLocalPathRepo(ctx, agencDirpath, input)
 	}
 
 	// Repo reference (URL or shorthand)
 	// Pass defaultGitHubUser for bare name expansion
-	return resolveRemoteRepoReference(agencDirpath, input, defaultGitHubUser)
+	return resolveRemoteRepoReference(ctx, agencDirpath, input, defaultGitHubUser)
 }
 
 // resolveLocalPathRepo handles input that's a local filesystem path to a git repo.
-func resolveLocalPathRepo(agencDirpath string, localPath string) (*RepoResolutionResult, error) {
+func resolveLocalPathRepo(ctx context.Context, agencDirpath string, localPath string) (*RepoResolutionResult, error) {
 	// Expand ~ and resolve to absolute path
 	if strings.HasPrefix(localPath, "~") {
 		home, err := os.UserHomeDir()
@@ -145,7 +146,7 @@ func resolveLocalPathRepo(agencDirpath string, localPath string) (*RepoResolutio
 	cloneDirpath := config.GetRepoDirpath(agencDirpath, repoName)
 	wasNewlyCloned := false
 	if _, statErr := os.Stat(cloneDirpath); os.IsNotExist(statErr) {
-		if _, cloneErr := mission.EnsureRepoClone(agencDirpath, repoName, cloneURL); cloneErr != nil {
+		if _, cloneErr := mission.EnsureRepoClone(ctx, agencDirpath, repoName, cloneURL); cloneErr != nil {
 			return nil, stacktrace.Propagate(cloneErr, "failed to clone '%s'", repoName)
 		}
 		wasNewlyCloned = true
@@ -160,7 +161,7 @@ func resolveLocalPathRepo(agencDirpath string, localPath string) (*RepoResolutio
 
 // resolveRemoteRepoReference handles input that's a URL or shorthand repo reference.
 // When no protocol preference can be determined non-interactively, defaults to HTTPS.
-func resolveRemoteRepoReference(agencDirpath string, ref string, defaultOwner string) (*RepoResolutionResult, error) {
+func resolveRemoteRepoReference(ctx context.Context, agencDirpath string, ref string, defaultOwner string) (*RepoResolutionResult, error) {
 	// Determine protocol preference non-interactively
 	preferSSH, hasPreference, err := GetProtocolPreference(agencDirpath)
 	if err != nil {
@@ -182,7 +183,7 @@ func resolveRemoteRepoReference(agencDirpath string, ref string, defaultOwner st
 	cloneDirpath := config.GetRepoDirpath(agencDirpath, repoName)
 	wasNewlyCloned := false
 	if _, statErr := os.Stat(cloneDirpath); os.IsNotExist(statErr) {
-		if _, cloneErr := mission.EnsureRepoClone(agencDirpath, repoName, cloneURL); cloneErr != nil {
+		if _, cloneErr := mission.EnsureRepoClone(ctx, agencDirpath, repoName, cloneURL); cloneErr != nil {
 			return nil, stacktrace.Propagate(cloneErr, "failed to clone '%s'", repoName)
 		}
 		wasNewlyCloned = true
@@ -225,7 +226,7 @@ func GetProtocolPreference(agencDirpath string) (preferSSH bool, hasPreference b
 				}
 				repos, _ := os.ReadDir(filepath.Join(reposDirpath, host.Name(), owner.Name()))
 				for _, r := range repos {
-					if r.IsDir() {
+					if r.IsDir() && config.IsLibraryRepoDirname(r.Name()) {
 						hasRepos = true
 						break
 					}
