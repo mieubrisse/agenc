@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.19.1](https://github.com/swade1987/agenc/compare/v0.19.0...v0.19.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **rex:** give the mission name the whole first line in the mission picker ([#105](https://github.com/swade1987/agenc/issues/105)) ([bcb1283](https://github.com/swade1987/agenc/commit/bcb128307b9b9debfd6518a34cf983ee1a848746))
+* **shellpath:** find the PATH marker after escape sequences rc files print ([#102](https://github.com/swade1987/agenc/issues/102)) ([7df3a66](https://github.com/swade1987/agenc/commit/7df3a666b68dec7b4d9c3f8cbd138fb2091a9bc3))
+
 ## [0.19.0](https://github.com/swade1987/agenc/compare/v0.18.0...v0.19.0) (2026-12-18)
 
 
