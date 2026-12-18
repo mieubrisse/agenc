@@ -6,6 +6,8 @@ AgenC
 [![Latest release](https://img.shields.io/github/v/release/swade1987/agenc)](https://github.com/swade1987/agenc/releases/latest)
 [![License: AGPL-3.0](https://img.shields.io/github/license/swade1987/agenc)](LICENSE)
 
+**Documentation:** the [AgenC documentation site](https://swade1987.github.io/agenc/) covers installation, configuration, guides and every command, with search.
+
 AgenC runs many Claude Code sessions side by side without them getting in each other's way. Each piece of work is a **mission**: a full, independent clone of a Git repository with its own Claude session, so missions never share a working tree or a merge queue. A command palette and hotkeys launch, switch, stop and resume missions; an assistant called the Adjutant configures and drives AgenC for you; and one mission can start other missions, watch them and read what they did. When a mission goes wrong, you fix the Claude configuration it ran with, and every later mission benefits.
 
 This repository is a fork of [mieubrisse/agenc](https://github.com/mieubrisse/agenc). It adds [Rex](https://www.superlogical.com/rex) as a second terminal backend, so you can watch and drive missions from the Rex apps on the Mac and the iPhone. tmux stays the default.

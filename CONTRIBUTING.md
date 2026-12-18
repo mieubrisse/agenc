@@ -48,7 +48,7 @@ Before a non-trivial change, read `docs/system-architecture.md`, and update it i
 Documentation site
 ------------------
 
-The pages in `docs/` are also published as a website on GitHub Pages, built with [Zensical](https://zensical.org). There is one copy of every page: edit the Markdown in `docs/`, and the site's home page is `docs/index.md`. Link between pages with relative paths such as `rex.md#using-it`, so a link works both on GitHub and on the site. Link to a file outside `docs/` with its full GitHub URL, because the site holds only the pages in `docs/`. The navigation and the pages kept out of the site (plans, specs, research) are set in `zensical.toml`; add a new user-facing page to its `nav`.
+The pages in `docs/` are also published as a website at https://swade1987.github.io/agenc/, built with [Zensical](https://zensical.org). There is one copy of every page: edit the Markdown in `docs/`, and the site's home page is `docs/index.md`. Link between pages with relative paths such as `rex.md#using-it`, so a link works both on GitHub and on the site. Link to a file outside `docs/` with its full GitHub URL, because the site holds only the pages in `docs/`. The navigation and the pages kept out of the site (plans, specs, research) are set in `zensical.toml`; add a new user-facing page to its `nav`.
 
 To preview the site, run `make docs-serve`; `make docs-site` builds it once in strict mode. Both install Zensical, at the version pinned in `requirements-docs.txt`, into `.venv-docs/` on first use. Diagrams are written in Mermaid inside the pages.
 
