@@ -21,6 +21,9 @@ func TestParse(t *testing.T) {
 	}{
 		{"noise around markers", "rc-noise\n__AGENC_PATH_BEGIN__\n/a:/b\n__AGENC_PATH_END__\ntrailing\n", "/a:/b", false},
 		{"spaces kept", "__AGENC_PATH_BEGIN__\n/a:/Library/Application Support/x/bin:/b\n__AGENC_PATH_END__\n", "/a:/Library/Application Support/x/bin:/b", false},
+		{"iterm2 escapes before begin marker", "\x1b]1337;RemoteHost=user@host\x07\x1b]1337;CurrentDir=/some/dir\x07\x1b]1337;ShellIntegrationVersion=14;shell=zsh\x07__AGENC_PATH_BEGIN__\n/a/bin:/usr/bin\n__AGENC_PATH_END__\n", "/a/bin:/usr/bin", false},
+		{"markers at line end with CRLF", "noise\x07__AGENC_PATH_BEGIN__\r\n/a:/b\r\nnoise__AGENC_PATH_END__\r\n", "/a:/b", false},
+		{"marker mid-line is not a marker", "echo __AGENC_PATH_BEGIN__ done\n/x\n__AGENC_PATH_END__\n", "", true},
 		{"no begin", "/a:/b\n__AGENC_PATH_END__\n", "", true},
 		{"begin without end", "__AGENC_PATH_BEGIN__\n/a:/b\n", "", true},
 	}

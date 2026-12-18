@@ -155,13 +155,22 @@ func Resolve(ctx context.Context, opts Options) (string, error) {
 	return path, nil
 }
 
+// endsWithMarker reports whether the line, after a trailing \r is trimmed, is
+// the marker or ends with it. The suffix form covers rc files (iTerm2 shell
+// integration) that print escape sequences with no newline just before the
+// script runs. A marker with text after it, or in the middle, never matches.
+func endsWithMarker(line, marker string) bool {
+	return strings.HasSuffix(strings.TrimRight(line, "\r"), marker)
+}
+
 // Parse extracts the text between the first BEGIN marker line and the next END
-// marker line, without the trailing newline.
+// marker line, without the trailing newline. A marker line may carry rc-file
+// output before the marker; only the lines between the two are the PATH.
 func Parse(stdout []byte) (string, error) {
 	lines := strings.Split(string(stdout), "\n")
 	begin := -1
 	for i, l := range lines {
-		if strings.TrimRight(l, "\r") == beginMarker {
+		if endsWithMarker(l, beginMarker) {
 			begin = i
 			break
 		}
@@ -170,7 +179,7 @@ func Parse(stdout []byte) (string, error) {
 		return "", errors.New("shell output has no PATH begin marker")
 	}
 	for i := begin + 1; i < len(lines); i++ {
-		if strings.TrimRight(lines[i], "\r") == endMarker {
+		if endsWithMarker(lines[i], endMarker) {
 			return strings.TrimRight(strings.Join(lines[begin+1:i], "\n"), "\r\n"), nil
 		}
 	}
