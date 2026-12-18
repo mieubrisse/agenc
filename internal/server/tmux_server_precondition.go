@@ -45,7 +45,7 @@ func (s *Server) requireTmuxServerForMissionCreate(req CreateMissionRequest) err
 	// that flag governs the routine "cron triggered" FYI, and a run that could
 	// not start at all is a different class of event. Being seen is the entire
 	// point of this one.
-	if req.Source == cronMissionSource {
+	if req.Source == CronMissionSource {
 		s.createNoTmuxServerNotification(req, tmuxErr.Error())
 	}
 

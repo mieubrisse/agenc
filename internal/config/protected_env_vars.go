@@ -1,5 +1,7 @@
 package config
 
+import "github.com/odyssey/agenc/internal/claudebin"
+
 // OAuthTokenEnvVar carries the machine OAuth token into a mission's Claude
 // process. Not an AGENC_-prefixed name because it is Claude Code's own, but
 // AgenC is what sets it, which is what puts it in the protected set below.
@@ -121,6 +123,14 @@ const ClaudeConfigDirEnvVar = "CLAUDE_CONFIG_DIR"
 // TestAgencEnvVarNameScanCoverage pins which of these shapes the scan sees, so
 // this list and the scan cannot quietly disagree.
 //
+// claudebin.EnvVar (AGENC_CLAUDE_BIN) is in the list by read-site: it outranks
+// every other way of finding claude, so it chooses which binary AgenC itself
+// runs wherever it is read (the wrapper, the server, `agenc token setup`).
+// AgenC sets it only in the wrapper's start command, to the path the server
+// resolved, and the wrapper unsets it on start, so Claude's environment never
+// carries AgenC's value; the drop keeps a mission's `--env` from naming the
+// binary that later AgenC commands run.
+//
 // DELIBERATELY NOT INCLUDED. Each of these can be set through `--env`, and the
 // line is "AgenC sets it" rather than "AgenC depends on it" — the former is a
 // set that terminates and can be enforced, the latter is open-ended.
@@ -165,6 +175,7 @@ var ProtectedEnvVars = []string{
 	CallingPaneIDEnvVar,
 	OAuthTokenEnvVar,
 	ClaudeConfigDirEnvVar,
+	claudebin.EnvVar,
 }
 
 // protectedEnvVarSet is ProtectedEnvVars keyed for lookup, built once.

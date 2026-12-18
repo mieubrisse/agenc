@@ -19,6 +19,7 @@ import (
 	"github.com/mieubrisse/stacktrace"
 	"github.com/rjeczalik/notify"
 
+	"github.com/odyssey/agenc/internal/claudebin"
 	"github.com/odyssey/agenc/internal/claudeconfig"
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
@@ -57,6 +58,11 @@ type Wrapper struct {
 	// at construction time. Resolved once because the merge reads config, and
 	// config must not shift underneath a mission mid-restart.
 	claudeSpawnArgs []string
+
+	// claude is where each spawn resolves the binary from, afresh through
+	// internal/claudebin: the path the server pinned in AGENC_CLAUDE_BIN, taken
+	// at construction, and config's claudeBinary, read with the rest of config.
+	claude claudebin.Lookup
 
 	// missionEnv is the mission's own environment variables, injected into every
 	// Claude spawn's process environment. Read off the mission record by the
@@ -162,6 +168,16 @@ func NewWrapper(
 	titleCfg := cfg.GetTmuxWindowTitleConfig()
 	configClaudeArgs := cfg.GetClaudeArgs(gitRepoName)
 
+	// The server pins the claude its preflight checked in AGENC_CLAUDE_BIN on
+	// the wrapper's start command. Take it, and unset it so it stays private
+	// to this wrapper: left in the environment it would reach Claude, every
+	// agenc command Claude runs, and any server one of them forks, where it
+	// would outrank claudeBinary for good.
+	pinnedClaude := os.Getenv(claudebin.EnvVar)
+	if err := os.Unsetenv(claudebin.EnvVar); err != nil {
+		return nil, stacktrace.Propagate(err, "failed to clear %s", claudebin.EnvVar)
+	}
+
 	return &Wrapper{
 		agencDirpath:  agencDirpath,
 		missionID:     missionID,
@@ -172,6 +188,7 @@ func NewWrapper(
 			ClaudePassthroughArgs: missionClaudePassthroughArgs,
 		}),
 		missionEnv:                     missionEnv,
+		claude:                         claudebin.Lookup{Pinned: pinnedClaude, Configured: cfg.ClaudeBinary},
 		missionDirpath:                 config.GetMissionDirpath(agencDirpath, missionID),
 		agentDirpath:                   config.GetMissionAgentDirpath(agencDirpath, missionID),
 		client:                         server.NewClient(config.GetServerSocketFilepath(agencDirpath)),
@@ -385,12 +402,12 @@ func (w *Wrapper) spawnClaudeDirectly(isResume bool) error {
 	if isResume {
 		sessionID := claudeconfig.GetLastSessionID(w.agencDirpath, w.missionID)
 		if sessionID != "" && claudeconfig.ProjectDirectoryExists(w.agentDirpath) {
-			cmd, err = mission.SpawnClaudeResumeWithSession(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, sessionID, w.initialPrompt, w.missionEnv)
+			cmd, err = mission.SpawnClaudeResumeWithSession(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, sessionID, w.initialPrompt, w.missionEnv, w.claude)
 		} else {
-			cmd, err = mission.SpawnClaudeWithPrompt(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, w.initialPrompt, w.missionEnv)
+			cmd, err = mission.SpawnClaudeWithPrompt(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, w.initialPrompt, w.missionEnv, w.claude)
 		}
 	} else {
-		cmd, err = mission.SpawnClaudeWithPrompt(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, w.initialPrompt, w.missionEnv)
+		cmd, err = mission.SpawnClaudeWithPrompt(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, w.initialPrompt, w.missionEnv, w.claude)
 	}
 
 	if err != nil {
@@ -1062,7 +1079,7 @@ func (w *Wrapper) buildHeadlessClaudeCmd(isResume bool) (*exec.Cmd, error) {
 		args = []string{"--print", "-p", w.initialPrompt}
 	}
 
-	return mission.BuildClaudeCmd(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, args, w.missionEnv)
+	return mission.BuildClaudeCmd(w.agencDirpath, w.missionID, w.agentDirpath, w.claudeSpawnArgs, args, w.missionEnv, w.claude)
 }
 
 // gracefulShutdownClaude attempts to gracefully shut down a Claude process.

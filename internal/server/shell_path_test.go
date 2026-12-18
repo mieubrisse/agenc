@@ -281,3 +281,53 @@ func TestCronMutation_DoesNotHoldConfigLockWhileWaitingForShellPATH(t *testing.T
 		t.Errorf("status = %d, want 201", w.Code)
 	}
 }
+
+// The start-up log line reports claude as the resolver finds it, naming the
+// source, so it agrees with what a spawn will run.
+func TestStartShellPATHResolution_LogsClaudeFromResolver(t *testing.T) {
+	shellDir := t.TempDir()
+	shell := filepath.Join(shellDir, "standin-shell")
+	body := "#!/bin/sh\n/bin/echo __AGENC_PATH_BEGIN__\n/bin/echo /usr/bin\n/bin/echo __AGENC_PATH_END__\n"
+	if err := os.WriteFile(shell, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	claude := filepath.Join(t.TempDir(), "claude")
+	if err := os.WriteFile(claude, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("AGENC_CLAUDE_BIN", "")
+
+	s, buf := newShellPathTestServer(t, "shellPathMode: login\nclaudeBinary: "+claude+"\n")
+	s.startShellPATHResolution(context.Background())
+	waitReady(t, s, 15*time.Second)
+
+	if want := "claude=" + claude + " (from config)"; !strings.Contains(buf.String(), want) {
+		t.Errorf("log %q lacks %q", buf.String(), want)
+	}
+}
+
+// A config that fails to load must not be silently skipped: resolving without
+// it could report a claude other than the one config names.
+func TestStartShellPATHResolution_LogsUnreadableConfig(t *testing.T) {
+	shellDir := t.TempDir()
+	shell := filepath.Join(shellDir, "standin-shell")
+	body := "#!/bin/sh\n/bin/echo __AGENC_PATH_BEGIN__\n/bin/echo /usr/bin\n/bin/echo __AGENC_PATH_END__\n"
+	if err := os.WriteFile(shell, []byte(body), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SHELL", shell)
+	t.Setenv("PATH", "/usr/bin:/bin")
+	t.Setenv("AGENC_CLAUDE_BIN", "")
+
+	// shellPathMode parses on its own, but the retired defaultModel key makes
+	// the full config load fail.
+	s, buf := newShellPathTestServer(t, "shellPathMode: login\ndefaultModel: opus\n")
+	s.startShellPATHResolution(context.Background())
+	waitReady(t, s, 15*time.Second)
+
+	if want := "claude=unresolved: config unreadable: "; !strings.Contains(buf.String(), want) {
+		t.Errorf("log %q lacks %q", buf.String(), want)
+	}
+}

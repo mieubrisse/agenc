@@ -492,6 +492,23 @@ type AgencConfig struct {
 	// server reads it once, at start, through ReadShellPathMode, so a change
 	// takes effect only after `agenc server stop`.
 	ShellPathMode string `yaml:"shellPathMode,omitempty"`
+	// ClaudeBinary is the absolute path of the claude binary to run, for when
+	// the server cannot find claude on PATH or in a known install location.
+	// A leading "~/" is expanded. Empty means unset. It is not validated at
+	// load: internal/claudebin judges it at each use and names it in its
+	// error, so a bad value fails the spawn that uses it rather than every
+	// config read. `config set` rejects a relative value up front.
+	ClaudeBinary string `yaml:"claudeBinary,omitempty"`
+}
+
+// ValidateClaudeBinary returns an error unless v is an absolute path or one
+// starting with "~/". It does not check that the file exists, so the key can
+// be set before claude is installed there.
+func ValidateClaudeBinary(v string) error {
+	if strings.HasPrefix(v, "~/") || filepath.IsAbs(v) {
+		return nil
+	}
+	return stacktrace.NewError("claudeBinary must be an absolute path (a leading ~/ is allowed), got %q", v)
 }
 
 // Values accepted for terminalBackend.

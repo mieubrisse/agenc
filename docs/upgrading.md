@@ -8,6 +8,23 @@ An entry is written in the pull request that makes the change, marked *Not yet r
 Breaking Changes
 ----------------
 
+### `agenc doctor` exits 1 on a problem, and a mission without claude is refused
+
+*Shipped in v0.19.0.*
+
+`agenc doctor` used to print its checks and always exit 0. It now asks the running server where it finds claude and exits 1 when the server is not running or is too old to answer, when claude does not resolve or does not run, or when the CLI and server versions differ. The "All checks passed." line is gone; each check prints one `OK` or `--` line under `Checks`. The tmux keybinding, OAuth token, wrapper socket and Claude overlay checks still print, under "Local configuration", and do not affect the exit code. A script that ran `agenc doctor` and ignored its exit code, or looked for "All checks passed.", needs updating.
+
+`agenc mission new` now fails when the server cannot find claude: the server answers 500 with the error that says what it searched and how to fix it, and creates no mission. Cron runs create missions the same way, so a cron fires and fails in the same case. Before, the mission was created and its window failed to start claude.
+
+**Migration:** after `brew upgrade agenc`, restart the server. Both the check before a mission starts and the server's half of `agenc doctor` live in the server, so an old server keeps the old behaviour, and `agenc doctor` reports it as outdated:
+
+```
+agenc server restart
+agenc doctor
+```
+
+If `agenc doctor` reports that claude does not resolve, follow the fix it prints: set `claudeBinary` with `agenc config set claudeBinary <path>`, or put claude on your shell's `PATH` and run `agenc server restart`. See "Finding claude" in [docs/configuration.md](configuration.md).
+
 ### Under Rex, the palette switches to a mission's tab only after a server restart and `agenc rex inject`
 
 *Shipped in v0.19.0.*

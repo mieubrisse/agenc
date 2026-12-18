@@ -10,6 +10,8 @@ import (
 
 	"github.com/mattn/go-isatty"
 	"github.com/mieubrisse/stacktrace"
+
+	"github.com/odyssey/agenc/internal/claudebin"
 )
 
 const (
@@ -433,6 +435,20 @@ func EnsureClaudeAuth(agencDirpath string) error {
 	return nil
 }
 
+// resolveClaudeForTokenSetup finds the claude binary token setup runs, from
+// config's claudeBinary and the other sources internal/claudebin tries.
+func resolveClaudeForTokenSetup(agencDirpath string) (string, error) {
+	cfg, _, err := ReadAgencConfig(agencDirpath)
+	if err != nil {
+		return "", stacktrace.Propagate(err, "failed to read config")
+	}
+	resolved, err := claudebin.Resolve(cfg.ClaudeBinary)
+	if err != nil {
+		return "", stacktrace.Propagate(err, "cannot run claude")
+	}
+	return resolved.Path, nil
+}
+
 // SetupOAuthToken walks the user through obtaining a long-lived Claude Code
 // OAuth token via `claude setup-token`. If a token file already exists, it
 // returns nil without overwriting. Requires a TTY on stdin — returns an error
@@ -456,9 +472,9 @@ func SetupOAuthToken(agencDirpath string) error {
 		)
 	}
 
-	claudeBinary, err := exec.LookPath("claude")
+	claudeBinary, err := resolveClaudeForTokenSetup(agencDirpath)
 	if err != nil {
-		return stacktrace.Propagate(err, "'claude' binary not found in PATH")
+		return err
 	}
 
 	reader := bufio.NewReader(os.Stdin)

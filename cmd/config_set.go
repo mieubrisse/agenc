@@ -22,6 +22,7 @@ var configSetCmd = &cobra.Command{
 Supported keys:
   attachedMissionLimit                       Max missions attachable to non-pool tmux sessions concurrently (positive integer; unset = no cap)
   claudeArgs                                   Claude Code flags every mission starts with, ahead of its own (comma-separated, e.g., "--model,opus,--chrome"; empty to clear); a default model goes here
+  claudeBinary                               Absolute path of the claude binary, for when the server cannot find claude on PATH (a leading ~/ is allowed; unset = search PATH, then known install locations)
   claudeCodeOAuthToken                       Claude Code OAuth token (stored in secure token file, not config.yml); prefer 'agenc token set/clear'
   paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
   sessionTitleMaxWords                       Max words in auto-generated session titles (default: 15; range: 3-50)
@@ -166,6 +167,12 @@ func setConfigValue(cfg *config.AgencConfig, key, value string) error {
 			}
 			cfg.ClaudeArgs = args
 		}
+		return nil
+	case "claudeBinary":
+		if err := config.ValidateClaudeBinary(value); err != nil {
+			return err
+		}
+		cfg.ClaudeBinary = value
 		return nil
 	case "paletteTmuxKeybinding":
 		cfg.PaletteTmuxKeybinding = value

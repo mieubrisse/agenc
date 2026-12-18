@@ -38,6 +38,10 @@ total=0
 # sets E2E_FAIL_ON_ENVIRONMENT_SKIP=1 to fail on them, because a green run that
 # quietly skipped them would report coverage it does not have.
 #
+# The suite needs claude installed: mission new fails with an error when the
+# server cannot resolve claude, so without it every mission create fails
+# rather than surfacing as no-claude-process skips.
+#
 # The checks that cannot run in CI, or anywhere else this suite runs, are the
 # needs-claude-conversation ones, each pinned by unit tests instead:
 #   - "search-fzf orders results newest-first": needs indexed session content
@@ -54,7 +58,7 @@ SKIP_CLASSES="${SKIP_CLASS_NEEDS_CONVERSATION} ${SKIP_CLASS_NO_CLAUDE} ${SKIP_CL
 describe_skip_class() {
     case "${1}" in
         "${SKIP_CLASS_NEEDS_CONVERSATION}") echo "needs an authenticated Claude conversation to populate its rows; no environment this suite runs in has one, with or without credentials" ;;
-        "${SKIP_CLASS_NO_CLAUDE}") echo "no Claude process appeared for the mission: the claude binary is missing, or the spawn failed" ;;
+        "${SKIP_CLASS_NO_CLAUDE}") echo "no Claude process appeared for the mission although the server found claude (the spawn or Claude itself failed), or a check that runs claude directly found none on PATH" ;;
         "${SKIP_CLASS_NO_WRAPPER_STATE}") echo "the wrapper reported no state over its socket: the socket path exceeds the macOS 104-byte limit (KEV-72)" ;;
         "${SKIP_CLASS_FIXTURE_MISSING}") echo "an earlier step that builds this check's fixture (a mission, its tmux pane, the server PID file, a process environment) failed" ;;
         *) echo "unknown skip class '${1}'" ;;
@@ -292,6 +296,52 @@ run_test_output_lacks() {
 
     if text_matches "${output}" -E -- "${unexpected_pattern}"; then
         echo "FAIL (output contains pattern: ${unexpected_pattern})"
+        echo "    Output: ${output}" | head -5
+        failed=$((failed + 1))
+        return
+    fi
+
+    echo "PASS"
+    passed=$((passed + 1))
+}
+
+# run_test_exit_output_contains "name" <exit> "<regex>" <command...>
+# Like run_test_output_contains, but the command's exit status must be <exit>,
+# or 0 or 1 when <exit> is "0or1". For a command whose exit status depends on
+# the machine (agenc doctor fails when claude will not run, which this suite
+# cannot control) while what it prints does not.
+run_test_exit_output_contains() {
+    local test_name="${1}"
+    shift
+    local expected_exit="${1}"
+    shift
+    local expected_pattern="${1}"
+    shift
+
+    total=$((total + 1))
+    printf "  %-50s " "${test_name}..."
+
+    local output
+    local actual_exit=0
+    output=$("$@" 2>&1) || actual_exit=$?
+
+    local exit_ok=false
+    if [ "${expected_exit}" = "0or1" ]; then
+        if [ "${actual_exit}" -le 1 ]; then
+            exit_ok=true
+        fi
+    elif [ "${actual_exit}" -eq "${expected_exit}" ]; then
+        exit_ok=true
+    fi
+    if [ "${exit_ok}" != true ]; then
+        echo "FAIL (exit ${actual_exit}, expected ${expected_exit})"
+        echo "    Output: ${output}" | head -5
+        failed=$((failed + 1))
+        return
+    fi
+
+    if ! text_matches "${output}" -E -- "${expected_pattern}"; then
+        echo "FAIL (output missing pattern: ${expected_pattern})"
         echo "    Output: ${output}" | head -5
         failed=$((failed + 1))
         return
@@ -616,8 +666,79 @@ else
     failed=$((failed + 1))
 fi
 
+echo ""
+echo "--- agenc doctor (#87) ---"
+# doctor reports the server's own PATH and where it came from. The server
+# above adopted the stand-in shell's PATH, whose marker directory exists
+# nowhere else, so these lines can only come from the server's report.
+run_test_exit_output_contains "doctor names the shell the server's PATH came from" \
+    0or1 \
+    "PATH source: shell: adopted from .*shellpath-standin-shell \(login mode\)" \
+    "${agenc_test}" doctor
+run_test_exit_output_contains "doctor prints the server's PATH one entry a line" \
+    0or1 \
+    "^  /e2e-shell-path-marker/bin$" \
+    "${agenc_test}" doctor
+
 "${agenc_test}" config unset shellPathMode >/dev/null 2>&1 || true
 "${agenc_test}" server stop >/dev/null 2>&1 || true
+
+# With no server, doctor must not start one: it says the server is not
+# reachable, shows this shell's own resolution instead, and exits 1.
+run_test_exit_output_contains "doctor with the server down exits 1 and says so" \
+    1 \
+    "not reachable: the AgenC server is not running" \
+    "${agenc_test}" doctor
+run_test_exit_output_contains "doctor with the server down shows this shell's claude" \
+    1 \
+    "^claude \(as this shell resolves it\)$" \
+    "${agenc_test}" doctor
+run_test_output_contains "doctor did not start the server" \
+    "Server is not running" \
+    "${agenc_test}" server status
+
+"${agenc_test}" server start >/dev/null 2>&1 || true
+for doctor_section in "^AgenC CLI$" "^AgenC server$" "^  shellPathMode: off$" "^PATH$" "^claude$" "^Checks$" "^  OK  server version matches CLI: "; do
+    run_test_exit_output_contains "doctor prints ${doctor_section}" \
+        0or1 \
+        "${doctor_section}" \
+        "${agenc_test}" doctor
+done
+
+# A missing override fails loudly and names itself. The check after the
+# unset shows the override's text appears only while it is set, so the
+# failure is the override's and not some other check's.
+run_test "config set claudeBinary to a missing path" \
+    0 \
+    "${agenc_test}" config set claudeBinary /nonexistent
+run_test_output_contains "config get claudeBinary round-trips" \
+    "^/nonexistent$" \
+    "${agenc_test}" config get claudeBinary
+run_test_exit_output_contains "doctor exits 1 and names a missing claudeBinary" \
+    1 \
+    'claudeBinary in config.yml is "/nonexistent"' \
+    "${agenc_test}" doctor
+run_test_exit_output_contains "doctor marks claude resolves as failed" \
+    1 \
+    "^  --  claude resolves: " \
+    "${agenc_test}" doctor
+run_test "config unset claudeBinary" \
+    0 \
+    "${agenc_test}" config unset claudeBinary
+total=$((total + 1))
+printf "  %-50s " "doctor no longer names claudeBinary once unset..."
+doctor_after_unset="$("${agenc_test}" doctor 2>&1)" || true
+if text_matches "${doctor_after_unset}" -F -- "claudeBinary in config.yml"; then
+    echo "FAIL (the override is still reported after config unset)"
+    failed=$((failed + 1))
+elif ! text_matches "${doctor_after_unset}" -E -- "^  (OK|--)  claude resolves: "; then
+    echo "FAIL (doctor printed no claude resolves check)"
+    echo "    Output: ${doctor_after_unset}" | head -5
+    failed=$((failed + 1))
+else
+    echo "PASS"
+    passed=$((passed + 1))
+fi
 
 echo ""
 echo "--- Attached mission limit ---"
@@ -3838,6 +3959,10 @@ run_test_output_has_no_ansi "cron ls emits no ANSI" \
 run_test_output_has_no_ansi "cron history emits no ANSI" \
     "ansi-check-cron|No runs" \
     "${agenc_test}" cron history ansi-check-cron
+
+run_test_output_has_no_ansi "doctor emits no ANSI" \
+    "claude resolves: " \
+    "${agenc_test}" doctor
 
 run_test_output_has_no_ansi "server status emits no ANSI" \
     "Server" \

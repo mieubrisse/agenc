@@ -62,7 +62,7 @@ func countQuietNotifications(t *testing.T, srv *Server) (int, *database.Notifica
 // evidence that the cron actually fired.
 func recordCronMission(t *testing.T, srv *Server, cronID string) {
 	t.Helper()
-	source := cronMissionSource
+	source := CronMissionSource
 	if _, err := srv.db.CreateMission("", &database.CreateMissionParams{Source: &source, SourceID: &cronID}); err != nil {
 		t.Fatalf("failed to create cron mission: %v", err)
 	}
@@ -72,7 +72,7 @@ func recordCronMission(t *testing.T, srv *Server, cronID string) {
 // same source as a scheduled run, but tagged as hand-triggered.
 func recordHandTriggeredCronMission(t *testing.T, srv *Server, cronID string) {
 	t.Helper()
-	source := cronMissionSource
+	source := CronMissionSource
 	sourceMetadata := `{"cron_name":"hn-daily-pull","trigger":"` + ManualCronTrigger + `"}`
 	if _, err := srv.db.CreateMission("", &database.CreateMissionParams{
 		Source:         &source,

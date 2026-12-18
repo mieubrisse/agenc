@@ -15,6 +15,7 @@ import (
 var supportedConfigKeys = []string{
 	"attachedMissionLimit",
 	"claudeArgs",
+	"claudeBinary",
 	"claudeCodeOAuthToken",
 	"paletteTmuxKeybinding",
 	"sessionTitleMaxWords",
@@ -36,6 +37,7 @@ Prints "unset" if the key has not been explicitly set.
 Supported keys:
   attachedMissionLimit                       Max missions attachable to non-pool tmux sessions concurrently (positive integer; unset = no cap)
   claudeArgs                                   Claude Code flags every mission starts with, ahead of its own (comma-separated, e.g., "--model,opus,--chrome"); a default model goes here
+  claudeBinary                               Absolute path of the claude binary, for when the server cannot find claude on PATH (a leading ~/ is allowed; unset = search PATH, then known install locations)
   claudeCodeOAuthToken                       Claude Code OAuth token (stored in secure token file, not config.yml); prefer 'agenc token set/clear'
   paletteTmuxKeybinding                      Raw bind-key args for the command palette (default: "-n C-y")
   sessionTitleMaxWords                       Max words in auto-generated session titles (default: 15; range: 3-50)
@@ -77,6 +79,12 @@ func runConfigGet(cmd *cobra.Command, args []string) error {
 // getConfigValue returns the string representation of a config key's current
 // value, or "unset" if the key has not been explicitly set.
 func getConfigValue(agencDirpath string, cfg *config.AgencConfig, key string) (string, error) {
+	if v, ok := plainStringConfigValue(cfg, key); ok {
+		if v == "" {
+			return "unset", nil
+		}
+		return v, nil
+	}
 	switch key {
 	case "attachedMissionLimit":
 		if cfg.AttachedMissionLimit == nil {
@@ -97,23 +105,8 @@ func getConfigValue(agencDirpath string, cfg *config.AgencConfig, key string) (s
 			return "unset", nil
 		}
 		return token, nil
-	case "paletteTmuxKeybinding":
-		if cfg.PaletteTmuxKeybinding == "" {
-			return "unset", nil
-		}
-		return cfg.PaletteTmuxKeybinding, nil
 	case "sessionTitleMaxWords":
 		return strconv.Itoa(cfg.GetSessionTitleMaxWords()), nil
-	case "shellPathMode":
-		if cfg.ShellPathMode == "" {
-			return "unset", nil
-		}
-		return cfg.ShellPathMode, nil
-	case "terminalBackend":
-		if cfg.TerminalBackend == "" {
-			return "unset", nil
-		}
-		return cfg.TerminalBackend, nil
 	case "tmuxWindowTitle.busyBackgroundColor":
 		return formatOptionalColor(getTmuxWindowTitleField(cfg, key)), nil
 	case "tmuxWindowTitle.busyForegroundColor":
@@ -172,4 +165,20 @@ func formatSupportedKeys() string {
 		result += key
 	}
 	return result
+}
+
+// plainStringConfigValue returns the value of a key stored as a plain string,
+// and false for any other key. Empty means unset.
+func plainStringConfigValue(cfg *config.AgencConfig, key string) (string, bool) {
+	switch key {
+	case "claudeBinary":
+		return cfg.ClaudeBinary, true
+	case "paletteTmuxKeybinding":
+		return cfg.PaletteTmuxKeybinding, true
+	case "shellPathMode":
+		return cfg.ShellPathMode, true
+	case "terminalBackend":
+		return cfg.TerminalBackend, true
+	}
+	return "", false
 }

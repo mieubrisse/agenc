@@ -45,7 +45,17 @@ func (s *Server) runAutoSummaryLoop(ctx context.Context) {
 // runAutoSummaryCycle is the production entrypoint: it scans sessions that need
 // an auto_summary and invokes the real Haiku summarizer.
 func (s *Server) runAutoSummaryCycle(ctx context.Context) {
-	s.runAutoSummaryCycleWith(ctx, generateSessionSummary)
+	s.runAutoSummaryCycleWith(ctx, s.productionSummarizer())
+}
+
+// productionSummarizer returns the real Haiku summarizer bound to the
+// claudeBinary in the server's config as it stands now. Called once per
+// cycle, so a config change applies from the next cycle.
+func (s *Server) productionSummarizer() summarizeFunc {
+	configuredClaudeBinary := s.getConfig().ClaudeBinary
+	return func(ctx context.Context, agencDirpath, firstUserMessage string, maxWords int) (string, error) {
+		return generateSessionSummary(ctx, agencDirpath, configuredClaudeBinary, firstUserMessage, maxWords)
+	}
 }
 
 // runAutoSummaryCycleWith is the test-friendly inner cycle. It takes the
@@ -64,6 +74,12 @@ func (s *Server) runAutoSummaryCycleWith(ctx context.Context, summarize summariz
 	maxWords := s.getConfig().GetSessionTitleMaxWords()
 
 	for _, sess := range sessions {
+		// A session whose summarizer keeps failing waits out its backoff
+		// rather than being retried every cycle. See summary_backoff.go.
+		if !s.summaryBackoff.allow(sess.ID) {
+			continue
+		}
+
 		jsonlPath := s.resolveSessionJSONLPath(sess)
 		if jsonlPath == "" {
 			continue
@@ -98,8 +114,12 @@ func (s *Server) runAutoSummaryCycleWith(ctx context.Context, summarize summariz
 			// the summarizer succeeding, so a single Haiku failure caused
 			// permanent loss of the auto_summary.
 			s.logger.Printf("Auto-summary: failed to generate summary for session '%s': %v", database.ShortID(sess.ID), err)
+			if gaveUp := s.summaryBackoff.recordFailure(sess.ID); gaveUp {
+				s.logger.Printf("Auto-summary: giving up on session '%s' after %d consecutive failures; it will be retried after the server restarts", database.ShortID(sess.ID), summaryBackoffMaxFailures)
+			}
 			continue
 		}
+		s.summaryBackoff.recordSuccess(sess.ID)
 
 		if err := s.db.UpdateAutoSummaryAndOffset(sess.ID, summary, knownSize); err != nil {
 			s.logger.Printf("Auto-summary: failed to save summary for session '%s': %v", database.ShortID(sess.ID), err)

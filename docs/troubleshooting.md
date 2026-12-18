@@ -1,7 +1,7 @@
 Troubleshooting
 ===============
 
-Start with `agenc doctor`, which checks for common configuration problems.
+Start with `agenc doctor`. It shows how the server finds claude (the path, which source it came from, and what claude reports as its version), the server's `PATH` and where that came from, whether the server and CLI versions match, and a few local configuration checks. It exits 1 when the server is unreachable, claude does not resolve or run, or the versions differ.
 
 "Command Line Tools are too outdated"
 -------------------------------------

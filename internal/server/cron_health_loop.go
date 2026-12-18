@@ -33,9 +33,10 @@ const (
 	// cronQuietNotificationKind tags the notification this monitor posts.
 	cronQuietNotificationKind = "cron.quiet"
 
-	// cronMissionSource is the missions.source value the cron scheduler writes.
-	// Missions carrying it are how a cron proves it ran.
-	cronMissionSource = "cron"
+	// CronMissionSource is the missions.source value the cron scheduler writes.
+	// Missions carrying it are how a cron proves it ran. Exported so the
+	// wrapper in cmd can recognise a cron mission.
+	CronMissionSource = "cron"
 )
 
 // cronHealthStartupDelayForEnvironment returns how long to wait before the
@@ -273,7 +274,7 @@ func (s *Server) forgetUnwatchedCrons(enabledCrons map[string]config.CronConfig,
 // that the cron actually fired; its absence is the whole signal this monitor
 // watches for.
 func (s *Server) readLastCronMissionTimes() (map[string]time.Time, error) {
-	source := cronMissionSource
+	source := CronMissionSource
 	// Archived missions still prove the cron fired, so they count.
 	missions, err := s.db.ListMissions(database.ListMissionsParams{IncludeArchived: true, Source: &source})
 	if err != nil {

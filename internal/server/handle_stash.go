@@ -453,8 +453,9 @@ func (s *Server) restoreSingleMission(sm StashMission) bool {
 		return false
 	}
 
-	// Spawn wrapper in pool (this assigns a new pane ID in the DB)
-	if err := s.ensureWrapperInPool(mission); err != nil {
+	// Spawn wrapper in pool (this assigns a new pane ID in the DB). A mission
+	// the stash links into no session stays in the pool, where nobody sees it.
+	if err := s.ensureWrapperInPool(mission, len(sm.LinkedSessions) == 0); err != nil {
 		s.logger.Printf("Warning: failed to start wrapper for mission %s: %v", shortID, err)
 		return false
 	}

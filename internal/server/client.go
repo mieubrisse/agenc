@@ -750,3 +750,37 @@ func IsNotFound(err error) bool {
 	var responseErr *ResponseError
 	return errors.As(err, &responseErr) && responseErr.StatusCode == http.StatusNotFound
 }
+
+// DoctorClaude is where the server finds claude and what it reports.
+type DoctorClaude struct {
+	Path    string `json:"path"`
+	Source  string `json:"source"`
+	Version string `json:"version"`
+	Error   string `json:"error"`
+}
+
+// DoctorCheck is one pass/fail line of GET /doctor.
+type DoctorCheck struct {
+	Name   string `json:"name"`
+	OK     bool   `json:"ok"`
+	Detail string `json:"detail"`
+}
+
+// DoctorResponse is the response from GET /doctor.
+type DoctorResponse struct {
+	ServerVersion string        `json:"server_version"`
+	ShellPathMode string        `json:"shell_path_mode"`
+	PathSource    string        `json:"path_source"`
+	Path          string        `json:"path"`
+	Claude        DoctorClaude  `json:"claude"`
+	Checks        []DoctorCheck `json:"checks"`
+}
+
+// GetDoctor calls GET /doctor.
+func (c *Client) GetDoctor() (*DoctorResponse, error) {
+	var result DoctorResponse
+	if err := c.Get("/doctor", &result); err != nil {
+		return nil, err
+	}
+	return &result, nil
+}

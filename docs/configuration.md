@@ -7,6 +7,7 @@ Environment Variables
 | Variable | Default | Description |
 |---|---|---|
 | `AGENC_DIRPATH` | `~/.agenc` | Root directory for all AgenC state (configurable) |
+| `AGENC_CLAUDE_BIN` | unset | Absolute path of the claude binary; outranks `claudeBinary` and PATH. Missions run the path the server resolves (see "Finding claude" below) |
 
 config.yml
 ----------
@@ -75,6 +76,10 @@ paletteCommands:
 # Lower bound stays at 3; this configures only the upper bound.
 # sessionTitleMaxWords: 10
 
+# Absolute path of the claude binary, for when AgenC cannot find claude on PATH.
+# A leading ~/ is allowed. See "Finding claude" below.
+# claudeBinary: ~/.local/bin/claude
+
 # How the server asks your shell for PATH when it starts: "interactive" (default),
 # "login" or "off". See "Shell PATH" below. Read at server start.
 # shellPathMode: login
@@ -123,6 +128,30 @@ Things to know:
 - **The server reads the key at start.** Run `agenc server stop` after changing it; the next command starts a new server.
 - **Check the outcome in the server log.** Run `agenc server logs print --all` and look for the line starting `Shell PATH:`. On success it names the mode, the shell, the adopted `PATH` and where `claude` resolves; on failure it says why (a timeout, or the shell's exit status) and that the inherited `PATH` was kept. Nothing your shell printed appears in the log.
 - **Cron jobs on macOS carry your shell's `PATH`.** Each cron's launchd plist gets the `PATH` your shell returned, not the server's merged `PATH`, so an entry the server merely inherited never spreads to your crons. When resolution fails or the mode is `off`, plists get the fixed list `/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin`. After upgrading, existing plists are rewritten on the next cron sync (the next server start, or any change to `config.yml`).
+
+Finding claude
+--------------
+
+Everything in AgenC that runs `claude` (starting a mission, titling sessions, `agenc token setup`) finds it the same way, trying in order:
+
+1. the `AGENC_CLAUDE_BIN` environment variable. For missions and session titles this is the server's own value, so setting it in one terminal does nothing until the server is restarted (`agenc server restart`) from that terminal. `agenc token setup` reads it from the shell you run it in;
+2. the `claudeBinary` key in `config.yml`;
+3. `claude` on the server's `PATH` (see "Shell PATH" above);
+4. the usual install locations: `~/.local/bin/claude`, `/opt/homebrew/bin/claude`, `/usr/local/bin/claude`, `~/.claude/local/claude`.
+
+An explicit setting (1 or 2) must be an absolute path; a leading `~/` is expanded. If it is relative, missing or not executable, AgenC reports that and stops: it does not fall back to `PATH`, because a binary you named that is not there is a mistake you want to hear about. An empty value counts as unset.
+
+For a mission, the server resolves claude this way before it opens the mission's window and passes the exact path it found to the mission's wrapper, so a mission runs the claude the server checked, whatever `PATH` the window itself has (a tmux or Rex window does not take its environment from the server). The wrapper keeps that path to itself: Claude, and any `agenc` command run inside the mission, never sees it in `AGENC_CLAUDE_BIN`, so a server restarted from inside a mission does not inherit it as an override.
+
+Nothing is cached. Each use looks again, so reinstalling or updating claude needs no restart. A running mission reads `claudeBinary` when it starts or is reloaded.
+
+```
+agenc config set claudeBinary ~/.local/bin/claude
+agenc config get claudeBinary
+agenc config unset claudeBinary
+```
+
+When nothing is found, the error lists the `PATH` searched and every location tried, and names the two fixes: set `claudeBinary`, or put claude on your shell's `PATH` and run `agenc server restart` from that shell. Unless `shellPathMode` is `off`, the server adopts the `PATH` your shell's startup files set up (see "Shell PATH" above), so that is the `PATH` that counts. The server's start-up log line beginning `Shell PATH:` also says where claude resolved and from which source, and `agenc doctor` reports the same, along with the server's `PATH` and what claude reports as its version.
 
 repoConfig
 ----------

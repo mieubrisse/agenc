@@ -683,8 +683,9 @@ func respawnScript(oldPID int, command string) string {
 
 // RespawnPane emulates tmux respawn-pane, which Rex lacks. It splits a
 // replacement block beside the old one with `rex split`, which (like `rex
-// window new`) gives the block the login environment, with the caller's PATH,
-// and makes the command the block's child. The replacement waits for the old
+// window new`) gives the block the login environment, whose PATH Rex builds
+// from the system login PATH and the Rex server's own PATH, never the AgenC
+// server's, and makes the command the block's child. The replacement waits for the old
 // child to exit, then execs command. When the old program exits Rex closes
 // its block, and the window survives because it holds the replacement. Rex
 // block IDs are not reused, so the returned ID differs from paneID and the

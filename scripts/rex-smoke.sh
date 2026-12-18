@@ -262,9 +262,30 @@ for label in "${caller_label}" "${pool_label}"; do
     done
 done
 
+# A stand-in claude, so the checks below can read what reaches a mission's
+# block: it echoes every byte it reads, one read per line, printable ASCII as
+# itself and anything else as <hh>. Its one copy lives in scripts/testdata;
+# scripts/rex-private-smoke.sh puts the same file on its Rex server's PATH.
+fakebin_dirpath="${work_dirpath}/fakebin"
+mkdir -p "${fakebin_dirpath}"
+cp "${script_dirpath}/testdata/rex-standin-claude" "${fakebin_dirpath}/claude"
+chmod +x "${fakebin_dirpath}/claude"
+standin_claude_filepath="${fakebin_dirpath}/claude"
+
+# The server refuses a mission when it cannot resolve claude, and pins the
+# exact path it resolved for the wrapper. So the server, not only the Rex
+# block, must find the stand-in on every start this script makes, including
+# the auto-starts in 6b and 6c, which do not carry a PATH prefix.
+# claudeBinary in the test env's config does that until 7b, which drops it to
+# show the pin itself reaches the wrapper. AGENC_CLAUDE_BIN would outrank
+# every source, so none is inherited.
+unset AGENC_CLAUDE_BIN
+
 # The server reads terminalBackend at start, so stop it before switching.
 agenct server stop >/dev/null 2>&1 || true
 agenct config set terminalBackend rex >/dev/null
+agenct config set claudeBinary "${standin_claude_filepath}" >/dev/null
+check_eq "test env's claudeBinary is the stand-in" "$(agenct config get claudeBinary)" "${standin_claude_filepath}"
 log_filepath="_test-env/server/server.log"
 run_log_start="$(cat "${log_filepath}" 2>/dev/null | wc -l | tr -d ' ')"
 agenct server start >/dev/null
@@ -316,6 +337,20 @@ pid="$(block_pid "${pane}")"
 check_eq_nonempty "block's child PID is the wrapper PID" "${pid}" "${wpid}"
 check_eq "block's child process is agenc" "$(block_proc_name "${pane}")" "agenc"
 check "block's child runs 'mission resume --run-wrapper'" text_has "$(ps -o command= -p "${pid}" 2>/dev/null)" "mission resume --run-wrapper ${mission_id}"
+# wrapper_child_runs WRAPPER_PID PATH: the wrapper's claude child runs from
+# exactly PATH. macOS hides another process's environment, so this reads the
+# child's command line (the stand-in is a perl script: perl PATH ...).
+wrapper_child_runs() {
+    local cmds
+    cmds="$(ps -A -o ppid= -o command= 2>/dev/null | awk -v p="${1}" '$1 == p')"
+    case "${cmds}" in *"${2}"*) return 0 ;; esac
+    return 1
+}
+# Config is honoured: claudeBinary names the stand-in, so that is what runs.
+# This cannot tell the server's pin from the wrapper reading config itself;
+# 7b drops claudeBinary to check the pin.
+wait_until 15 wrapper_child_runs "${wpid}" "${standin_claude_filepath}"
+check "the wrapper runs the claudeBinary stand-in (config is honoured)" wrapper_child_runs "${wpid}" "${standin_claude_filepath}"
 
 # ---------------------------------------------------------------------------
 # 4. Detach: back to the pool, same process
@@ -498,15 +533,6 @@ check "the wrapper process exited" not kill -0 "${new_wpid}" 2>/dev/null
 # 7a. Generated config: rex inject into the test env, never the user's config
 # ---------------------------------------------------------------------------
 echo "--- 7a. Generated config ---"
-# A stand-in claude, so the checks below can read what reaches the mission's
-# block: it echoes every byte it reads, one read per line, printable ASCII as
-# itself and anything else as <hh>. Its one copy lives in scripts/testdata;
-# scripts/rex-private-smoke.sh puts the same file on its Rex server's PATH.
-fakebin_dirpath="${work_dirpath}/fakebin"
-mkdir -p "${fakebin_dirpath}"
-cp "${script_dirpath}/testdata/rex-standin-claude" "${fakebin_dirpath}/claude"
-chmod +x "${fakebin_dirpath}/claude"
-
 test_env_dirpath="$(cd _test-env && pwd -P)"
 rex_config_filepath="${test_env_dirpath}/rex/init.lua"
 agenc_lua_filepath="${test_env_dirpath}/rex/agenc.lua"
@@ -570,13 +596,25 @@ check "the broken copy's diagnostic is an error" text_has "$(printf '%s' "${brok
 echo "--- 7b. Keybinding actions ---"
 # Under Rex the mission's wrapper runs in a Rex block, whose PATH Rex builds
 # from the system login PATH and the Rex server's own PATH, never from the
-# AgenC server's. So the stand-in reaches the wrapper only when the Rex
-# server's PATH carries it, as scripts/rex-private-smoke.sh arranges. The
-# restart below also puts it on the AgenC server's PATH; against any other Rex
-# server that alone does not reach the wrapper.
+# AgenC server's. The wrapper does not search that PATH for claude: the server
+# pins the path its own preflight resolved, in AGENC_CLAUDE_BIN on the
+# wrapper's start command. To show the pin is what reaches the wrapper,
+# claudeBinary is dropped and the server restarted with only its PATH naming
+# the fakebin stand-in (shellPathMode off keeps that PATH as given). Without
+# the pin the wrapper would find the other copy, the one
+# scripts/rex-private-smoke.sh puts on the Rex server's PATH, at a different
+# path. Nothing after this restarts the server, so neither setting is put back.
+# The fakebin copy announces itself, so the window shows which copy ran; the
+# copy on the Rex server's PATH prints the plain ready line. A process probe
+# cannot do this, because the stand-in may already have exited when it looks.
+sed 's/RAWCAT READY/RAWCAT READY PINNED/' "${script_dirpath}/testdata/rex-standin-claude" > "${standin_claude_filepath}"
+chmod +x "${standin_claude_filepath}"
+agenct config unset claudeBinary >/dev/null
+agenct config set shellPathMode off >/dev/null
+check_eq "claudeBinary is unset for the pin check" "$(agenct config get claudeBinary)" "unset"
 agenct server stop >/dev/null
 PATH="${fakebin_dirpath}:${PATH}" agenct server start >/dev/null
-check "server restarted with the stand-in claude" server_running
+check "server restarted with the stand-in claude on its PATH only" server_running
 in_caller new2 "${agenc_test} mission new --blank"
 check_eq "second mission new exits 0" "$?" "0"
 short2="$(sed -n 's/^Created mission: \([0-9a-f]*\).*/\1/p' "${work_dirpath}/new2.out" | head -1)"
@@ -592,6 +630,7 @@ capture() { rexc capture -b "${1}" --trim --unwrap 2>/dev/null; }
 stand_in_ready() { text_has "$(capture "${pane2}")" 'RAWCAT READY'; }
 wait_until 15 stand_in_ready
 check "the mission's block runs the stand-in claude" stand_in_ready
+check "the second mission runs the fakebin copy the server pinned, not the Rex PATH copy" text_has "$(capture "${pane2}")" 'RAWCAT READY PINNED'
 
 window_blocks() { rexc window inspect "${1}" --json 2>/dev/null | jq -r '.layers[].blocks[].block_id'; }
 floating_block() { rexc window inspect "${1}" --json 2>/dev/null | jq -r '.layers[] | select(.kind == "floating") | .blocks[].block_id'; }

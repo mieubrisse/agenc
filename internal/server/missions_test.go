@@ -11,7 +11,7 @@ import (
 
 func TestBuildWrapperResumeCmd_NoPromptOmitsFlag(t *testing.T) {
 	s := &Server{agencDirpath: "/tmp/agenc-test"}
-	cmd, err := s.buildWrapperResumeCmd("mission-id-123", "")
+	cmd, err := s.buildWrapperResumeCmd("mission-id-123", "", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -25,7 +25,7 @@ func TestBuildWrapperResumeCmd_NoPromptOmitsFlag(t *testing.T) {
 
 func TestBuildWrapperResumeCmd_PromptThreadsThrough(t *testing.T) {
 	s := &Server{agencDirpath: "/tmp/agenc-test"}
-	cmd, err := s.buildWrapperResumeCmd("mission-id-123", "hello world")
+	cmd, err := s.buildWrapperResumeCmd("mission-id-123", "hello world", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -36,7 +36,7 @@ func TestBuildWrapperResumeCmd_PromptThreadsThrough(t *testing.T) {
 
 func TestBuildWrapperResumeCmd_EscapesSingleQuotes(t *testing.T) {
 	s := &Server{agencDirpath: "/tmp/agenc-test"}
-	cmd, err := s.buildWrapperResumeCmd("mission-id-123", "don't 'do' it")
+	cmd, err := s.buildWrapperResumeCmd("mission-id-123", "don't 'do' it", false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -49,7 +49,7 @@ func TestBuildWrapperResumeCmd_EscapesSingleQuotes(t *testing.T) {
 func TestBuildWrapperResumeCmd_PreservesShellMetachars(t *testing.T) {
 	s := &Server{agencDirpath: "/tmp/agenc-test"}
 	payload := "$(rm -rf /); echo hi && `whoami`"
-	cmd, err := s.buildWrapperResumeCmd("mission-id-123", payload)
+	cmd, err := s.buildWrapperResumeCmd("mission-id-123", payload, false)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -247,6 +247,7 @@ func TestTmuxEnvPrefix_ClaudeConfigDirAbsentWhenUnset(t *testing.T) {
 // process after an "export ...;" prefix, so pane reconciliation, which matches
 // the pane's PID against the wrapper's, never finds the wrapper.
 func TestBuildWrapperResumeCmd_ExecsTheWrapper(t *testing.T) {
+	t.Setenv("AGENC_CLAUDE_BIN", "")
 	agencBinpath, err := os.Executable()
 	if err != nil {
 		t.Fatalf("failed to resolve test binary: %v", err)
@@ -270,11 +271,11 @@ func TestBuildWrapperResumeCmd_ExecsTheWrapper(t *testing.T) {
 			if (prefix != "") != tt.wantPrefix {
 				t.Fatalf("precondition: prefix %q, wantPrefix %v", prefix, tt.wantPrefix)
 			}
-			cmd, err := s.buildWrapperResumeCmd("mission-id-123", "exec me")
+			cmd, err := s.buildWrapperResumeCmd("mission-id-123", "exec me", false)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
-			want := prefix + "exec '" + agencBinpath + "' mission resume --run-wrapper mission-id-123 --prompt 'exec me'"
+			want := "export AGENC_CLAUDE_BIN='/stand-in/claude'; " + prefix + "exec '" + agencBinpath + "' mission resume --run-wrapper mission-id-123 --prompt 'exec me'"
 			if cmd != want {
 				t.Errorf("command mismatch\n got: %q\nwant: %q", cmd, want)
 			}

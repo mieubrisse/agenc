@@ -9,7 +9,7 @@ Available Commands:
   config       Manage agenc configuration
   cron         Manage scheduled cron jobs
   detach       Detach from the AgenC tmux session (alias for 'agenc tmux detach')
-  doctor       Check for common configuration issues
+  doctor       Report how the server finds claude, and check configuration
   feedback     Launch a feedback mission with Adjutant
   help         Help about any command
   login        Deprecated: use 'claude auth login' or 'agenc token set <token>'

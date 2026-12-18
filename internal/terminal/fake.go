@@ -23,6 +23,7 @@ type Fake struct {
 	Titles    map[string]string   // paneID -> last applied title
 	Keys      map[string][]string // paneID -> every key sent
 	Respawned map[string]int      // paneID -> successful RespawnPane calls
+	Commands  map[string]string   // paneID -> command its pool window was created or last respawned with
 
 	pool     map[string]bool            // pane IDs in the pool session
 	sessions map[string]map[string]bool // user session -> pane IDs it shows
@@ -73,6 +74,7 @@ func NewFake() *Fake {
 		Titles:      map[string]string{},
 		Keys:        map[string][]string{},
 		Respawned:   map[string]int{},
+		Commands:    map[string]string{},
 		pool:        map[string]bool{},
 		sessions:    map[string]map[string]bool{},
 		nextID:      1,
@@ -108,6 +110,7 @@ func (f *Fake) CreatePoolWindow(windowName, command string) (string, error) {
 	id := strconv.Itoa(f.nextID)
 	f.nextID++
 	f.pool[id] = true
+	f.Commands[id] = command
 	return id, nil
 }
 
@@ -244,9 +247,11 @@ func (f *Fake) RespawnPane(paneID, command string, beforeRespawn func() error) (
 	}
 	f.Respawned[paneID]++
 	if f.RespawnNewID == "" || f.RespawnNewID == paneID {
+		f.Commands[paneID] = command
 		return paneID, nil
 	}
 	newID := f.RespawnNewID
+	f.Commands[newID] = command
 	if f.pool[paneID] {
 		delete(f.pool, paneID)
 		f.pool[newID] = true

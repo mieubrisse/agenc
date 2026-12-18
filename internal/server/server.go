@@ -83,6 +83,11 @@ type Server struct {
 	lastRebaseAttemptsMu sync.Mutex
 	lastRebaseAttempts   map[string]rebaseAttempt
 
+	// summaryBackoff holds, per session, how long the auto-summarizer waits
+	// before retrying a session whose summary failed. Its zero value is ready
+	// to use. See summary_backoff.go.
+	summaryBackoff summaryBackoff
+
 	// stashInProgress is set while a stash push or pop is running.
 	// Mutating mission endpoints return 503 while this is true.
 	stashInProgress atomic.Bool
@@ -126,6 +131,10 @@ type Server struct {
 	// Run before any goroutine starts; nil when Run was not called, which
 	// waitForShellPATH treats as ready.
 	shellPATHReady chan struct{}
+
+	// shellPATHState records what shell PATH resolution decided, for GET
+	// /doctor; see shellPATHReport.
+	shellPATHState atomic.Pointer[shellPATHStatus]
 
 	// cronSyncMu serialises cron syncs; see syncCachedCrons.
 	cronSyncMu sync.Mutex
@@ -416,6 +425,7 @@ func (s *Server) syncCachedCrons() error {
 
 func (s *Server) registerRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /health", appHandler(s.requestLogger, s.handleHealth))
+	mux.Handle("GET /doctor", appHandler(s.requestLogger, s.handleDoctor))
 	mux.Handle("GET /server/logs", appHandler(s.requestLogger, s.handleServerLogs))
 	mux.Handle("GET /missions", appHandler(s.requestLogger, s.handleListMissions))
 	mux.Handle("GET /missions/search", appHandler(s.requestLogger, s.handleSearchMissions))
