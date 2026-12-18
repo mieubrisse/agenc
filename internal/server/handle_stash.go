@@ -378,7 +378,17 @@ func (s *Server) resolveStash(stashID string) (string, string, *StashFile, error
 		stashID = mostRecent
 	}
 
-	stashFilepath := filepath.Join(stashDirpath, stashID+".json")
+	// The ID names a file that stash pop reads and then deletes, so it must be a
+	// plain file name that resolves inside the stash directory. Generated IDs are
+	// timestamps, so none has a separator or starts with a dot.
+	if stashID != filepath.Base(stashID) || strings.HasPrefix(stashID, ".") || strings.ContainsAny(stashID, `/\`) {
+		return "", "", nil, newHTTPErrorf(http.StatusBadRequest, "invalid stash ID %q", stashID)
+	}
+	cleanStashDirpath := filepath.Clean(stashDirpath)
+	stashFilepath := filepath.Join(cleanStashDirpath, stashID+".json")
+	if !strings.HasPrefix(stashFilepath, cleanStashDirpath+string(os.PathSeparator)) {
+		return "", "", nil, newHTTPErrorf(http.StatusBadRequest, "invalid stash ID %q", stashID)
+	}
 	stashFile, err := readStashFile(stashFilepath)
 	if err != nil {
 		return "", "", nil, newHTTPErrorf(http.StatusNotFound, "stash not found: %s", stashID)

@@ -170,14 +170,15 @@ func ValidateGitRepo(repoDirpath string) error {
 // preserves them.
 func copyDirContents(logger *log.Logger, srcDirpath string, dstDirpath string) error {
 	// Trailing slashes make both tools copy the CONTENTS of src into dst,
-	// rather than nesting src as a subdirectory of dst.
+	// rather than nesting src as a subdirectory of dst. The "--" keeps either
+	// tool from reading a path as an option.
 	srcPath := srcDirpath + "/"
 	dstPath := dstDirpath + "/"
 
 	if runtime.GOOS == "darwin" {
 		cloneCtx, cloneCancel := context.WithTimeout(context.Background(), copyOperationTimeout)
 		defer cloneCancel()
-		cloneCmd := exec.CommandContext(cloneCtx, "/bin/cp", "-c", "-p", "-R", srcPath, dstPath)
+		cloneCmd := exec.CommandContext(cloneCtx, "/bin/cp", "-c", "-p", "-R", "--", srcPath, dstPath)
 		cloneOutput, cloneErr := cloneCmd.CombinedOutput()
 		if cloneErr == nil {
 			return nil
@@ -188,7 +189,7 @@ func copyDirContents(logger *log.Logger, srcDirpath string, dstDirpath string) e
 
 	rsyncCtx, rsyncCancel := context.WithTimeout(context.Background(), copyOperationTimeout)
 	defer rsyncCancel()
-	rsyncCmd := exec.CommandContext(rsyncCtx, "rsync", "-a", srcPath, dstPath)
+	rsyncCmd := exec.CommandContext(rsyncCtx, "rsync", "-a", "--", srcPath, dstPath)
 	output, err := rsyncCmd.CombinedOutput()
 	if err != nil {
 		return stacktrace.Propagate(err, "rsync failed: %s", strings.TrimSpace(string(output)))

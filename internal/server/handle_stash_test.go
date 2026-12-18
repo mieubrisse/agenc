@@ -278,3 +278,58 @@ func TestStashFileFormat(t *testing.T) {
 		t.Error("missing linked_sessions field")
 	}
 }
+
+// TestResolveStash_RefusesIDsOutsideStashDir pins the fix for CodeQL alerts 6
+// and 7: a stash ID from a request must name a file inside the stash
+// directory, because stash pop reads the file and then deletes it.
+func TestResolveStash_RefusesIDsOutsideStashDir(t *testing.T) {
+	tmpDir := t.TempDir()
+	srv := &Server{agencDirpath: tmpDir, logger: log.New(os.Stderr, "", 0)}
+
+	// A valid stash file outside the stash directory, which a traversing ID
+	// would otherwise read and stash pop would then delete.
+	outsideFilepath := filepath.Join(tmpDir, "outside.json")
+	if err := os.WriteFile(outsideFilepath, []byte(`{"missions":[]}`), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(config.GetStashDirpath(tmpDir), 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, stashID := range []string{"../outside", "../../etc/passwd", "a/b", "..", ".", `..\outside`} {
+		t.Run(stashID, func(t *testing.T) {
+			_, _, _, err := srv.resolveStash(stashID)
+			if err == nil {
+				t.Fatalf("resolveStash(%q) succeeded; want it refused", stashID)
+			}
+			herr, ok := err.(*httpError)
+			if !ok || herr.status != http.StatusBadRequest {
+				t.Fatalf("resolveStash(%q) error = %v; want a 400 httpError", stashID, err)
+			}
+		})
+	}
+
+	if _, err := os.Stat(outsideFilepath); err != nil {
+		t.Fatalf("file outside the stash directory was touched: %v", err)
+	}
+}
+
+// TestResolveStash_AcceptsGeneratedID checks that a real stash ID, in the
+// format stash push writes, still resolves.
+func TestResolveStash_AcceptsGeneratedID(t *testing.T) {
+	tmpDir := t.TempDir()
+	srv := &Server{agencDirpath: tmpDir, logger: log.New(os.Stderr, "", 0)}
+	stashID := time.Date(2026, 12, 18, 15, 4, 5, 0, time.UTC).Format("2006-01-02T15-04-05")
+	if err := writeStashFile(tmpDir, stashID, &StashFile{}); err != nil {
+		t.Fatal(err)
+	}
+
+	gotID, gotFilepath, _, err := srv.resolveStash(stashID)
+	if err != nil {
+		t.Fatalf("resolveStash(%q): %v", stashID, err)
+	}
+	want := filepath.Join(config.GetStashDirpath(tmpDir), stashID+".json")
+	if gotID != stashID || gotFilepath != want {
+		t.Fatalf("resolveStash = (%q, %q); want (%q, %q)", gotID, gotFilepath, stashID, want)
+	}
+}
