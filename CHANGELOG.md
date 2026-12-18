@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.0.0](https://github.com/swade1987/agenc/compare/v0.19.1...v1.0.0) (2026-12-18)
+
+
+### Bug Fixes
+
+* **stash:** refuse a stash ID that would leave the stash directory ([#117](https://github.com/swade1987/agenc/issues/117)) ([c4b6421](https://github.com/swade1987/agenc/commit/c4b642109b097dabccbbd75c839861a2444ce93e))
+
+
+### Documentation
+
+* put the Release-As footer in the squash message ([#121](https://github.com/swade1987/agenc/issues/121)) ([2f241ed](https://github.com/swade1987/agenc/commit/2f241edc519eea2634b72cb6e543bbb440560750))
+
 ## [0.19.1](https://github.com/swade1987/agenc/compare/v0.19.0...v0.19.1) (2026-12-18)
 
 
