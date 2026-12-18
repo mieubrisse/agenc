@@ -51,13 +51,22 @@ func TestLuaStringRoundTripsThroughRex(t *testing.T) {
 }
 
 // stubAgencScript logs each call's arguments and prints what the real agenc
-// prints for the subcommands agenc.lua runs: native New Mission items, and
-// the location of the mission dispatch or create-mission made.
+// prints for the subcommands agenc.lua runs: native New Mission and Attach
+// Mission items (a search for "nothing" finds none), and the location of the
+// mission dispatch, create-mission or attach-mission reached. The layers
+// that newMission and switchMission open print nothing.
 const stubAgencScript = `#!/bin/sh
 printf '%s\n' "$*" >> "$(dirname "$0")/calls.log"
 case "$*" in
+  *palette-items*) echo '{"title":"AgenC","items":[{"id":"switchMission","title":"Attach Mission"}]}' ;;
   *new-mission-items*) echo '{"title":"New Mission","native":true,"items":[{"id":"github","title":"GitHub"}]}' ;;
+  *"attach-mission-items"*"--query=nothing"*) echo '{"native":true,"items":[]}' ;;
+  *"attach-mission-items"*"--query="*) echo '{"native":true,"items":[{"id":"m2","title":"found"}]}' ;;
+  *"attach-mission-items"*) echo '{"native":true,"items":[{"id":"m1","title":"recent"}]}' ;;
+  *"rex attach-mission "*"-- slow") sleep 40 ;;
+  *"rex attach-mission "*) echo '{"session_id":"s3","window_id":"w3"}' ;;
   *"rex dispatch"*"-- newMission") ;;
+  *"rex dispatch"*"-- switchMission") ;;
   *"rex dispatch"*"-- slowCreate") sleep 40 ;;
   *"rex dispatch"*"-- slowOther") sleep 40 ;;
   *"rex dispatch"*"-- open-repo-slow") sleep 40 ;;
@@ -80,6 +89,31 @@ func runAgencLuaAction(t *testing.T, ctx, args, pickReturns string) (queued []ma
 // the rex.ui.input stub returns.
 func runAgencLuaActionInput(t *testing.T, ctx, args, pickReturns, inputReturns string) (queued []map[string]string, calls []string, raised string) {
 	t.Helper()
+	r := runAgencLua(t, ctx, args, pickReturns, inputReturns)
+	return r.queued, r.calls, r.raised
+}
+
+// luaRun is what one action did under the stubs: the client actions it
+// queued, the stub agenc's call log, what it raised, and the title and
+// allow_other of each rex.ui.pick it showed, in order.
+type luaRun struct {
+	queued []map[string]string
+	calls  []string
+	raised string
+	picks  []luaPick
+}
+
+type luaPick struct {
+	Title      string `json:"title"`
+	AllowOther bool   `json:"allow_other"`
+	Items      int    `json:"items"`
+}
+
+// runAgencLua runs one agenc_run action. pickReturns is a Lua expression
+// evaluated on each rex.ui.pick call, with n the call's number from 1, so a
+// test can answer the first and second picks differently.
+func runAgencLua(t *testing.T, ctx, args, pickReturns, inputReturns string) luaRun {
+	t.Helper()
 	if _, err := exec.LookPath("rex"); err != nil {
 		t.Skip("rex not installed")
 	}
@@ -92,15 +126,21 @@ func runAgencLuaActionInput(t *testing.T, ctx, args, pickReturns, inputReturns s
 	script := `local real = rex
 local actions = {}
 local queued = {}
+local picks = {}
+local n = 0
 local rex = setmetatable({
   action = function(t) actions[t.name] = t end,
   bind = function() end,
   client = {queue = function(name, a) queued[#queued + 1] = {name = name, session_id = a.session_id, window_id = a.window_id} end},
-  ui = {pick = function() return ` + pickReturns + ` end, input = function() return ` + inputReturns + ` end},
+  ui = {pick = function(spec)
+    n = n + 1
+    picks[n] = {title = spec.title, allow_other = spec.allow_other == true, items = #(spec.items or {})}
+    return ` + pickReturns + `
+  end, input = function() return ` + inputReturns + ` end},
 }, {__index = real})
 ` + lua + `
 local ok, err = pcall(actions["agenc_run"].run, ` + ctx + `, ` + args + `)
-return {ok = ok, err = err and tostring(err) or "", queued = queued}
+return {ok = ok, err = err and tostring(err) or "", queued = queued, picks = picks}
 `
 	out, err := exec.Command("rex", "--autostart=false", "do", "-e", script, "--json").Output()
 	if err != nil {
@@ -110,21 +150,29 @@ return {ok = ok, err = err and tostring(err) or "", queued = queued}
 		OK     bool            `json:"ok"`
 		Err    string          `json:"err"`
 		Queued json.RawMessage `json:"queued"`
+		Picks  json.RawMessage `json:"picks"`
 	}
 	if err := json.Unmarshal(out, &got); err != nil {
 		t.Fatalf("decode %s: %v", out, err)
 	}
+	var r luaRun
 	// An empty Lua table encodes as {} rather than [].
 	if s := strings.TrimSpace(string(got.Queued)); s != "{}" && s != "" {
-		if err := json.Unmarshal(got.Queued, &queued); err != nil {
+		if err := json.Unmarshal(got.Queued, &r.queued); err != nil {
 			t.Fatalf("decode queued %s: %v", got.Queued, err)
+		}
+	}
+	if s := strings.TrimSpace(string(got.Picks)); s != "{}" && s != "" {
+		if err := json.Unmarshal(got.Picks, &r.picks); err != nil {
+			t.Fatalf("decode picks %s: %v", got.Picks, err)
 		}
 	}
 	log, _ := os.ReadFile(filepath.Join(dir, "calls.log"))
 	if !got.OK {
-		raised = got.Err
+		r.raised = got.Err
 	}
-	return queued, strings.Split(strings.TrimSpace(string(log)), "\n"), raised
+	r.calls = strings.Split(strings.TrimSpace(string(log)), "\n")
+	return r
 }
 
 func mustNotRaise(t *testing.T, raised string) {
@@ -229,5 +277,158 @@ func TestAgencLuaOtherTimeoutIsGeneric(t *testing.T) {
 	}
 	if len(queued) != 0 {
 		t.Errorf("queued = %v after a timeout, want none", queued)
+	}
+}
+
+// TestAgencLuaAttachMissionPickSwitchesTab: picking a listed mission attaches
+// it and switches the calling app to the location attach-mission reports.
+func TestAgencLuaAttachMissionPickSwitchesTab(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c", block_id = "b", session_id = "s0"}`, `{command = "switchMission"}`, `"m1"`, "nil")
+	mustNotRaise(t, r.raised)
+	if len(r.calls) != 2 || !strings.HasSuffix(r.calls[0], "rex attach-mission-items --block b --session s0 --") ||
+		!strings.HasSuffix(r.calls[1], "rex attach-mission --block b --session s0 -- m1") {
+		t.Errorf("calls = %q", r.calls)
+	}
+	if len(r.picks) != 1 || r.picks[0].Title != "Attach Mission" || !r.picks[0].AllowOther || r.picks[0].Items != 1 {
+		t.Errorf("picks = %+v, want one Attach Mission pick of 1 item taking typed text", r.picks)
+	}
+	if len(r.queued) != 1 || r.queued[0]["name"] != "session.select" || r.queued[0]["session_id"] != "s3" || r.queued[0]["window_id"] != "w3" {
+		t.Errorf("queued = %v, want one session.select s3/w3", r.queued)
+	}
+}
+
+func TestAgencLuaAttachMissionFromPaletteSwitchesTab(t *testing.T) {
+	// The palette's own pick answers switchMission; the attach picker then
+	// answers m1.
+	r := runAgencLua(t, `{client_id = "c"}`, `{}`, `(n == 1) and "switchMission" or "m1"`, "nil")
+	if len(r.queued) != 1 || r.queued[0]["session_id"] != "s3" {
+		t.Errorf("raised %q calls = %q queued = %v, want the attach to switch to s3", r.raised, r.calls, r.queued)
+	}
+}
+
+func TestAgencLuaAttachMissionSearchThenPickSwitchesTab(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `(n == 1) and {text = "  fix the bug  "} or "m2"`, "nil")
+	mustNotRaise(t, r.raised)
+	if len(r.calls) != 3 || !strings.HasSuffix(r.calls[0], "rex attach-mission-items --") ||
+		!strings.HasSuffix(r.calls[1], "rex attach-mission-items --query=fix the bug --") ||
+		!strings.HasSuffix(r.calls[2], "rex attach-mission -- m2") {
+		t.Errorf("calls = %q", r.calls)
+	}
+	if len(r.picks) != 2 || r.picks[1].Title != "Search results" || r.picks[1].AllowOther || r.picks[1].Items != 1 {
+		t.Errorf("picks = %+v, want a second plain Search results pick of 1 item", r.picks)
+	}
+	if len(r.queued) != 1 || r.queued[0]["session_id"] != "s3" || r.queued[0]["window_id"] != "w3" {
+		t.Errorf("queued = %v, want one session.select s3/w3", r.queued)
+	}
+}
+
+func TestAgencLuaAttachMissionEmptySearchSaysSo(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `{text = "nothing"}`, "nil")
+	if r.raised != "No missions match nothing." {
+		t.Errorf("raised %q, want the no-match message", r.raised)
+	}
+	if len(r.picks) != 1 || len(r.calls) != 2 || len(r.queued) != 0 {
+		t.Errorf("picks = %+v calls = %q queued = %v, want no second pick, no attach, no switch", r.picks, r.calls, r.queued)
+	}
+}
+
+func TestAgencLuaAttachMissionBlankTextIsACancel(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `{text = "   "}`, "nil")
+	mustNotRaise(t, r.raised)
+	if len(r.calls) != 1 || len(r.queued) != 0 {
+		t.Errorf("calls = %q queued = %v, want items only", r.calls, r.queued)
+	}
+}
+
+func TestAgencLuaAttachMissionCancelIsSilent(t *testing.T) {
+	for _, pick := range []string{
+		`nil, "cancelled"`,
+		`nil, "timeout"`,
+		`(n == 1) and {text = "fix"} or nil, "cancelled"`,
+	} {
+		r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, pick, "nil")
+		mustNotRaise(t, r.raised)
+		for _, c := range r.calls {
+			if strings.Contains(c, "rex attach-mission ") || strings.Contains(c, "dispatch") {
+				t.Errorf("pick %s: call %q after a cancel", pick, c)
+			}
+		}
+		if len(r.queued) != 0 {
+			t.Errorf("pick %s: queued = %v, want none", pick, r.queued)
+		}
+		// The third case cancels at the second pick, so that pick must have
+		// been shown: the search results.
+		if strings.HasPrefix(pick, "(n == 1)") && (len(r.picks) != 2 || r.picks[1].Title != "Search results") {
+			t.Errorf("pick %s: picks = %+v, want the cancel at a second Search results pick", pick, r.picks)
+		}
+	}
+}
+
+// TestAgencLuaAttachMissionFallsBackToLayerAtSecondPick: when the search
+// results pick cannot be shown (busy), the fzf layer opens instead, and
+// nothing is attached or queued.
+func TestAgencLuaAttachMissionFallsBackToLayerAtSecondPick(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `(n == 1) and {text = "fix"} or nil, "busy"`, "nil")
+	mustNotRaise(t, r.raised)
+	if len(r.picks) != 2 || r.picks[1].Title != "Search results" {
+		t.Errorf("picks = %+v, want the busy answer at the second Search results pick", r.picks)
+	}
+	if len(r.calls) == 0 || !strings.HasSuffix(r.calls[len(r.calls)-1], "rex dispatch -- switchMission") {
+		t.Errorf("calls = %q, want the layer last", r.calls)
+	}
+	for _, c := range r.calls {
+		if strings.Contains(c, "rex attach-mission ") {
+			t.Errorf("call %q after the fallback, want no attach", c)
+		}
+	}
+	if len(r.queued) != 0 {
+		t.Errorf("queued = %v, want none", r.queued)
+	}
+}
+
+func TestAgencLuaAttachMissionFallsBackToLayer(t *testing.T) {
+	for _, why := range []string{"unsupported", "no_client", "busy"} {
+		r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `nil, "`+why+`"`, "nil")
+		mustNotRaise(t, r.raised)
+		if len(r.calls) != 2 || !strings.HasSuffix(r.calls[1], "rex dispatch -- switchMission") {
+			t.Errorf("%s: calls = %q, want the layer", why, r.calls)
+		}
+		if len(r.queued) != 0 {
+			t.Errorf("%s: queued = %v; the layer prints no location, want none", why, r.queued)
+		}
+	}
+}
+
+func TestAgencLuaAttachMissionOtherReasonIsRaised(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `nil, "failed", "boom"`, "nil")
+	if r.raised != "Attach Mission got no answer: failed: boom" {
+		t.Errorf("raised %q", r.raised)
+	}
+}
+
+func TestAgencLuaAttachMissionWithoutClientAttachesButDoesNotSwitch(t *testing.T) {
+	r := runAgencLua(t, `{}`, `{command = "switchMission"}`, `"m1"`, "nil")
+	mustNotRaise(t, r.raised)
+	if len(r.calls) != 2 || !strings.HasSuffix(r.calls[1], "rex attach-mission -- m1") {
+		t.Errorf("calls = %q", r.calls)
+	}
+	if len(r.queued) != 0 {
+		t.Errorf("queued = %v with no client_id, want none", r.queued)
+	}
+}
+
+// TestAgencLuaAttachMissionTimeoutSaysMissionIsResuming: attaching a stopped
+// mission resumes it, which can outlast the create limit. The server still
+// finishes the attach and links the tab into the caller's session (not the
+// pool), so that timeout says the mission is resuming and its tab will open
+// here, not that AgenC failed. Takes 25 seconds.
+func TestAgencLuaAttachMissionTimeoutSaysMissionIsResuming(t *testing.T) {
+	r := runAgencLua(t, `{client_id = "c"}`, `{command = "switchMission"}`, `"slow"`, "nil")
+	want := "The mission is still resuming; its tab will open in this session. Run Attach Mission again to switch to it."
+	if r.raised != want {
+		t.Errorf("raised %q, want %q", r.raised, want)
+	}
+	if len(r.queued) != 0 {
+		t.Errorf("queued = %v after a timeout, want none", r.queued)
 	}
 }

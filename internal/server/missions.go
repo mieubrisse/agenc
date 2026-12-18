@@ -645,20 +645,27 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 // must not be reported, or the caller would switch into the pool. A lookup
 // failure is logged and leaves the fields empty.
 func (s *Server) fillTerminalLocation(resp *MissionResponse, missionRecord *database.Mission) {
+	resp.TerminalSessionID, resp.TerminalWindowID = s.terminalLocation(missionRecord)
+}
+
+// terminalLocation returns the terminal session and window IDs of the
+// mission's window, or two empty strings when the backend cannot say. The
+// same rule as fillTerminalLocation applies: call it only once the window is
+// shown in the caller's session. A lookup failure is logged.
+func (s *Server) terminalLocation(missionRecord *database.Mission) (sessionID, windowID string) {
 	if missionRecord.TmuxPane == nil {
-		return
+		return "", ""
 	}
 	locator, ok := s.terminal.(windowLocator)
 	if !ok {
-		return
+		return "", ""
 	}
 	sessionID, windowID, err := locator.WindowLocation(*missionRecord.TmuxPane)
 	if err != nil {
 		s.logger.Printf("Warning: failed to locate window of mission %s: %v", missionRecord.ShortID, err)
-		return
+		return "", ""
 	}
-	resp.TerminalSessionID = sessionID
-	resp.TerminalWindowID = windowID
+	return sessionID, windowID
 }
 
 // windowLocator is implemented by terminal backends that can say which session
@@ -1304,6 +1311,17 @@ type AttachRequest struct {
 	NoFocus     bool   `json:"no_focus"`
 }
 
+// AttachResponse is the JSON body POST /missions/{id}/attach answers with.
+type AttachResponse struct {
+	Status string `json:"status"`
+	// TerminalSessionID and TerminalWindowID say where the attached mission's
+	// window now is in the caller's session, so a Rex caller can switch its
+	// app to that tab. Set only on a backend that can report it (Rex); empty
+	// under tmux. Same rule as MissionResponse's fields for create.
+	TerminalSessionID string `json:"terminal_session_id,omitempty"`
+	TerminalWindowID  string `json:"terminal_window_id,omitempty"`
+}
+
 // handleAttachMission handles POST /missions/{id}/attach.
 // Ensures the mission's wrapper is running in the pool (lazy start), then links
 // the pool window into the caller's tmux session.
@@ -1375,7 +1393,11 @@ func (s *Server) handleAttachMission(w http.ResponseWriter, r *http.Request) err
 	s.reconcileTmuxWindowTitle(resolvedID)
 
 	s.logger.Printf("Attached mission %s to session %s", database.ShortID(resolvedID), tmuxSession)
-	writeJSON(w, http.StatusOK, map[string]string{"status": "attached"})
+	// The window is in the caller's session by now, either just shown or
+	// already there, so its location is the one to report.
+	resp := AttachResponse{Status: "attached"}
+	resp.TerminalSessionID, resp.TerminalWindowID = s.terminalLocation(missionRecord)
+	writeJSON(w, http.StatusOK, resp)
 	return nil
 }
 

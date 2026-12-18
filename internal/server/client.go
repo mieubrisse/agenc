@@ -351,8 +351,19 @@ func (c *Client) NotifyStatusChanged(id string) error {
 // With no tmux session, the caller supplies its own pane (callingPane, the Rex
 // block) and the server resolves its session.
 func (c *Client) AttachMission(id string, tmuxSession string, callingPane string, noFocus bool) error {
+	_, err := c.AttachMissionResponse(id, tmuxSession, callingPane, noFocus)
+	return err
+}
+
+// AttachMissionResponse is AttachMission returning the decoded response,
+// which says where the window landed on a backend that can report it.
+func (c *Client) AttachMissionResponse(id string, tmuxSession string, callingPane string, noFocus bool) (*AttachResponse, error) {
 	body := AttachRequest{TmuxSession: tmuxSession, CallingPane: callingPane, NoFocus: noFocus}
-	return c.Post("/missions/"+id+"/attach", body, nil)
+	var resp AttachResponse
+	if err := c.Post("/missions/"+id+"/attach", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // DetachMission unlinks the mission's pool window from the caller's session.

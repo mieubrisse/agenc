@@ -65,6 +65,9 @@ const (
 	newMissionItemsCmdStr = "new-mission-items"
 	createMissionCmdStr   = "create-mission"
 
+	attachMissionItemsCmdStr = "attach-mission-items"
+	attachMissionCmdStr      = "attach-mission"
+
 	// Mission subcommands
 	newCmdStr          = "new"
 	resumeCmdStr       = "resume"
@@ -121,6 +124,9 @@ const (
 	rexBlockFlagName   = "block"
 	rexSessionFlagName = "session"
 	inLayerFlagName    = "in-layer"
+
+	// rex attach-mission-items flags
+	queryFlagName = "query"
 
 	// mission reload flags
 	asyncFlagName = "async"

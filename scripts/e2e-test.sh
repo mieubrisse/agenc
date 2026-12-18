@@ -745,6 +745,31 @@ run_test "rex create-mission rejects an empty github ref" \
     1 \
     "${agenc_test}" rex create-mission -- "github:"
 
+# Attach Mission's two hidden commands (#92). Their search checks run in the
+# ANSI section, where missions exist for a query to filter out.
+
+# A failed attach prints the server's reason as one plain line on stderr and
+# nothing on stdout, since the Lua reads stdout as the tab to switch to.
+total=$((total + 1))
+printf "  %-50s " "rex attach-mission of an unknown mission fails plainly..."
+rex_output=""
+rex_exit=0
+rex_stdout_filepath="$(mktemp)"
+rex_output="$("${agenc_test}" rex attach-mission --block "${rex_no_block}" --session e2e -- zz-e2e-no-such-mission 2>&1 >"${rex_stdout_filepath}")" || rex_exit=$?
+rex_stdout="$(cat "${rex_stdout_filepath}")"
+rm -f "${rex_stdout_filepath}"
+if [ "${rex_exit}" -eq 1 ] && [ -z "${rex_stdout}" ] && [ -n "${rex_output}" ] \
+    && [ "$(printf '%s\n' "${rex_output}" | wc -l | tr -d ' ')" -eq 1 ] \
+    && ! text_matches "${rex_output}" -e 'goroutine' -e '\.go:'; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (exit ${rex_exit}, expected 1 with one plain stderr line and empty stdout)"
+    echo "    Stderr: ${rex_output}" | head -5
+    echo "    Stdout: ${rex_stdout}" | head -5
+    failed=$((failed + 1))
+fi
+
 run_test "rex dispatch -- --help is a command name, not a flag" \
     1 \
     "${agenc_test}" rex dispatch --block "${rex_no_block}" -- --help
@@ -2760,6 +2785,39 @@ else
         passed=$((passed + 1))
     fi
 
+    # Attach Mission under Rex runs agenc rex attach-mission with the calling
+    # block; the server resolves that pane's session and links the window in.
+    # Driven here end to end through the tmux backend, with the caller
+    # session's own pane as the block. tmux reports no tab location, so the
+    # command prints the location line with both fields empty (#92).
+    run_test_output_contains "rex attach-mission prints an empty location under tmux" \
+        '^\{"session_id":"","window_id":""\}$' \
+        env -u TMUX -u AGENC_CALLING_SESSION_NAME \
+        "${agenc_test}" rex attach-mission --block "${detach_caller_pane}" --session e2e -- "${detach_mission_short_id}"
+
+    total=$((total + 1))
+    printf "  %-50s " "rex attach-mission linked the caller session"
+    pane_lookup_status=0
+    is_pane_in_session "${detach_caller_session}" || pane_lookup_status=$?
+    if [ "${pane_lookup_status}" -eq 0 ]; then
+        echo "PASS"
+        passed=$((passed + 1))
+    elif [ "${pane_lookup_status}" -eq 2 ]; then
+        echo "FAIL (could not list ${detach_caller_session}: tmux exit ${last_command_exit})"
+        failed=$((failed + 1))
+    else
+        echo "FAIL (pane %${detach_mission_pane} not in ${detach_caller_session})"
+        failed=$((failed + 1))
+    fi
+
+    # Attaching again is a no-op that still prints the location line. This is
+    # rex attach-mission's entry in the no-ANSI checks: it needs this tmux
+    # fixture, which is gone by the time the ANSI section runs.
+    run_test_output_has_no_ansi "rex attach-mission emits no ANSI" \
+        '^\{"session_id":"","window_id":""\}$' \
+        env -u TMUX -u AGENC_CALLING_SESSION_NAME \
+        "${agenc_test}" rex attach-mission --block "${detach_caller_pane}" --session e2e -- "${detach_mission_short_id}"
+
     run_test "detach with an unresolvable calling_pane fails" \
         1 \
         env -u TMUX -u AGENC_CALLING_SESSION_NAME REX_BLOCK="999999" \
@@ -3776,6 +3834,50 @@ run_test_output_has_no_ansi "rex palette-items emits no ANSI" \
 run_test_output_has_no_ansi "rex new-mission-items emits no ANSI" \
     '"title":"New Mission"' \
     "${agenc_test}" rex new-mission-items
+
+# Attach Mission's items carry each mission's repo display, the field the
+# fzf picker colours. The pattern needs the stacktrace mission's subtitle, so
+# the check inspects a rendered repo, not just a list of blank missions.
+run_test_output_has_no_ansi "rex attach-mission-items emits no ANSI" \
+    '"subtitle":"[^"]*stacktrace[^"]*","detail":"[A-Z]+ · [0-9a-f]{8}"' \
+    "${agenc_test}" rex attach-mission-items --
+
+# --query filters: a search for one mission's short ID lists it and leaves
+# out another mission, and a search that finds nothing is an empty native
+# list, which the generated Lua turns into "No missions match <text>.". Both
+# missions exist here, so a --query that filtered nothing would list both and
+# fail. The flag goes before "--", as the Lua's argv puts it.
+if [ -n "${model_short_id}" ] && [ -n "${default_model_short_id}" ]; then
+    run_test_output_contains "rex attach-mission-items --query lists the match" \
+        "\"detail\":\"[A-Z]+ · ${model_short_id}\"" \
+        "${agenc_test}" rex attach-mission-items --query="${model_short_id}" --
+    run_test_output_lacks "rex attach-mission-items --query leaves out others" \
+        "${default_model_short_id}" \
+        "${agenc_test}" rex attach-mission-items --query="${model_short_id}" --
+else
+    for attach_query_check in "rex attach-mission-items --query lists the match" "rex attach-mission-items --query leaves out others"; do
+        total=$((total + 1))
+        printf "  %-50s " "${attach_query_check}..."
+        record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "no mission short IDs available"
+    done
+fi
+run_test_output_contains "rex attach-mission-items: a search with no hits is empty" \
+    '^\{"native":true,"items":\[\]\}$' \
+    "${agenc_test}" rex attach-mission-items --query=zz-e2e-no-mission-matches-this --
+
+if [ -n "${model_short_id}" ]; then
+    run_test_output_has_no_ansi "rex attach-mission-items --query emits no ANSI" \
+        "\"detail\":\"[A-Z]+ · ${model_short_id}\"" \
+        "${agenc_test}" rex attach-mission-items --query="${model_short_id}" --
+else
+    total=$((total + 1))
+    printf "  %-50s " "rex attach-mission-items --query emits no ANSI..."
+    record_skip "${SKIP_CLASS_FIXTURE_MISSING}" "no mission short ID available"
+fi
+
+# rex attach-mission's own no-ANSI check runs in the tmux detach section
+# ("rex attach-mission emits no ANSI"), because attaching needs that
+# section's caller session and mission pane.
 
 # inject creates init.lua in an empty test-env directory and uninject deletes
 # it again, so each pattern proves the command did its real work.

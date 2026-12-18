@@ -160,7 +160,14 @@ type rexNewMissionItems struct {
 // which is what the native picker replaces. An overridden newMission must keep
 // running the user's own command.
 func (n rexNewMission) isNative() (bool, error) {
-	entry, err := findRexPaletteCommand("newMission")
+	return isNativeLayerCommand("newMission")
+}
+
+// isNativeLayerCommand reports whether the builtin palette command name still
+// runs its default floating layer, which a native picker replaces. A command
+// the user overrode must keep running their own command.
+func isNativeLayerCommand(name string) (bool, error) {
+	entry, err := findRexPaletteCommand(name)
 	if err != nil {
 		return false, err
 	}

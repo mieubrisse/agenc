@@ -360,3 +360,112 @@ func TestCreateMission_LocationErrorLeavesFieldsEmpty(t *testing.T) {
 		t.Errorf("expected empty location after error, got %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
 	}
 }
+
+// attachWithCallerPane attaches a fresh attachable mission on behalf of a
+// calling pane shown in "cockpit". afterSetup runs just before the request,
+// so a test can inject Fake errors or pre-link the window. It returns the
+// recorder, the mission's pane and the handler's error.
+func attachWithCallerPane(t *testing.T, fake *terminal.Fake, afterSetup func(missionPane string)) (*httptest.ResponseRecorder, string, error) {
+	t.Helper()
+	srv := newIdleTimeoutTestServer(t)
+	srv.terminal = fake
+	missionID, paneID := setUpAttachableMission(t, srv, fake)
+	callerPane, err := fake.CreatePoolWindow("caller", "sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fake.ShowWindow(callerPane, "cockpit", false); err != nil {
+		t.Fatal(err)
+	}
+	if afterSetup != nil {
+		afterSetup(paneID)
+	}
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest("POST", "/missions/"+missionID+"/attach", strings.NewReader(`{"calling_pane":"`+callerPane+`"}`))
+	req.SetPathValue("id", missionID)
+	err = srv.handleAttachMission(rec, req)
+	return rec, paneID, err
+}
+
+func decodeAttachResponse(t *testing.T, rec *httptest.ResponseRecorder) AttachResponse {
+	t.Helper()
+	var resp AttachResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("invalid attach response %q: %v", rec.Body.String(), err)
+	}
+	return resp
+}
+
+func TestAttachMission_ReportsTerminalLocation(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	rec, paneID, err := attachWithCallerPane(t, fake, nil)
+	if err != nil {
+		t.Fatalf("attach failed: %v", err)
+	}
+	resp := decodeAttachResponse(t, rec)
+	if resp.Status != "attached" {
+		t.Errorf("status = %q, want attached", resp.Status)
+	}
+	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" {
+		t.Errorf("got location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	}
+	if fake.LocationAskedPane != paneID {
+		t.Errorf("WindowLocation asked about pane %q, want the mission's pane %q", fake.LocationAskedPane, paneID)
+	}
+}
+
+// An attach of a mission already shown in the caller's session is a no-op,
+// but the caller still needs the location to switch to it.
+func TestAttachMission_AlreadyInSessionStillReportsLocation(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	rec, _, err := attachWithCallerPane(t, fake, func(missionPane string) {
+		if err := fake.ShowWindow(missionPane, "cockpit", false); err != nil {
+			t.Fatal(err)
+		}
+	})
+	if err != nil {
+		t.Fatalf("attach failed: %v", err)
+	}
+	resp := decodeAttachResponse(t, rec)
+	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" {
+		t.Errorf("got location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	}
+}
+
+// When the window cannot be shown, attach fails as it always has, and no
+// location reaches the caller.
+func TestAttachMission_ShowWindowFailureHasNoTerminalLocation(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	rec, _, err := attachWithCallerPane(t, fake, func(string) {
+		fake.Err["ShowWindow"] = errors.New("show failed")
+	})
+	if err == nil {
+		t.Fatal("expected the attach to fail")
+	}
+	// The error goes to the client through the handler wrapper, so the
+	// handler itself must have written nothing: no location, and no success
+	// body ahead of the error.
+	if rec.Body.Len() != 0 {
+		t.Errorf("a failed attach wrote a body: %q", rec.Body.String())
+	}
+}
+
+func TestAttachMission_LocationErrorLeavesFieldsEmpty(t *testing.T) {
+	fake := terminal.NewFake()
+	fake.LocationSessionID = "session:s1"
+	fake.LocationWindowID = "window:w1"
+	fake.Err["WindowLocation"] = errors.New("boom")
+	rec, _, err := attachWithCallerPane(t, fake, nil)
+	if err != nil {
+		t.Fatalf("attach failed: %v", err)
+	}
+	if strings.Contains(rec.Body.String(), "terminal_") {
+		t.Errorf("expected no location fields after a lookup error, got %q", rec.Body.String())
+	}
+}

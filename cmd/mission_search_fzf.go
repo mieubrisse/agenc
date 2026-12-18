@@ -38,8 +38,11 @@ const substringMergeCap = 30
 // short-ID is consumed by fzf as the result index; cols are the visible
 // table columns (LAST PROMPT, ID, SESSION, REPO, MATCH).
 type searchFzfRow struct {
-	shortID string
-	cols    []string
+	// missionID is the full UUID, for callers that render their own rows
+	// (the Rex attach picker).
+	missionID string
+	shortID   string
+	cols      []string
 	// sortTime is COALESCE(last_user_prompt_at, created_at) — the same
 	// recency key the empty-query picker sorts on, so search results stay
 	// in the date order the user sees before typing.
@@ -64,6 +67,53 @@ func runMissionSearchFzf(cmd *cobra.Command, args []string) error {
 
 	cfg, _ := readConfig()
 
+	rows, err := collectMissionSearchRows(client, cfg, query)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+
+	// Render through tableprinter for alignment
+	var buf strings.Builder
+	tbl := tableprinter.NewTable("ID", "●", "LAST PROMPT", "SESSION", "REPO", "MATCH").WithWriter(&buf)
+	for _, r := range rows {
+		tbl.AddRow(toAnySlice(r.cols)...)
+	}
+	tbl.Print()
+
+	// Output: header line (skip) + data lines prefixed with mission short ID
+	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
+	// First line is the header — fzf will use it if --header-lines is set,
+	// but since the caller already has headers, skip it
+	for i, line := range lines {
+		if i == 0 {
+			continue // skip header
+		}
+		idx := i - 1
+		if idx < len(rows) {
+			fmt.Printf("%s\t%s\n", rows[idx].shortID, line)
+		}
+	}
+
+	return nil
+}
+
+// missionSearchClient is the part of the server client the mission search
+// uses, so the Rex attach picker can share the search and tests can fake it.
+type missionSearchClient interface {
+	GetMission(id string) (*database.Mission, error)
+	SearchMissions(query string, limit int) ([]server.SearchMissionsResponse, error)
+	ListMissions(req server.ListMissionsRequest) ([]*database.Mission, error)
+}
+
+// collectMissionSearchRows runs the mission search for a non-empty query: a
+// direct mission-ID match, full-text search over session content, then
+// substring matches over title, prompt and repo, sorted by sortSearchRows.
+// The rows' cols are colored for fzf; a caller that needs plain text renders
+// its own from missionID.
+func collectMissionSearchRows(client missionSearchClient, cfg *config.AgencConfig, query string) ([]searchFzfRow, error) {
 	var rows []searchFzfRow
 	seenMissionIDs := make(map[string]bool)
 
@@ -76,6 +126,7 @@ func runMissionSearchFzf(cmd *cobra.Command, args []string) error {
 			repo := formatRepoDisplayForPicker(m.GitRepo, m.IsAdjutant, cfg)
 			lastPrompt := formatLastPrompt(m.LastUserPromptAt, m.CreatedAt)
 			rows = append(rows, searchFzfRow{
+				missionID:       m.ID,
 				shortID:         m.ShortID,
 				cols:            []string{m.ShortID, attachedDotForPicker(m.IsAttached), lastPrompt, session, repo, ""},
 				sortTime:        missionRecency(m.LastUserPromptAt, m.CreatedAt),
@@ -88,7 +139,7 @@ func runMissionSearchFzf(cmd *cobra.Command, args []string) error {
 	// Full-text search on session content
 	results, err := client.SearchMissions(query, 30)
 	if err != nil {
-		return err
+		return nil, err
 	}
 
 	for _, r := range results {
@@ -117,9 +168,10 @@ func runMissionSearchFzf(cmd *cobra.Command, args []string) error {
 		lastPrompt := formatLastPromptFromStrings(r.LastUserPromptAt, r.CreatedAt)
 
 		rows = append(rows, searchFzfRow{
-			shortID:  shortID,
-			cols:     []string{shortID, attachedDotForPicker(r.IsAttached), lastPrompt, session, repo, snippet},
-			sortTime: recencyFromStrings(r.LastUserPromptAt, r.CreatedAt),
+			missionID: r.MissionID,
+			shortID:   shortID,
+			cols:      []string{shortID, attachedDotForPicker(r.IsAttached), lastPrompt, session, repo, snippet},
+			sortTime:  recencyFromStrings(r.LastUserPromptAt, r.CreatedAt),
 		})
 	}
 
@@ -127,36 +179,8 @@ func runMissionSearchFzf(cmd *cobra.Command, args []string) error {
 	// missions not seen via FTS. This recovers unprompted missions and
 	// any whose ResolvedSessionTitle/repo aren't in the FTS index.
 	rows = appendSubstringMatches(client, cfg, rows, query, seenMissionIDs)
-
-	if len(rows) == 0 {
-		return nil
-	}
-
 	sortSearchRows(rows)
-
-	// Render through tableprinter for alignment
-	var buf strings.Builder
-	tbl := tableprinter.NewTable("ID", "●", "LAST PROMPT", "SESSION", "REPO", "MATCH").WithWriter(&buf)
-	for _, r := range rows {
-		tbl.AddRow(toAnySlice(r.cols)...)
-	}
-	tbl.Print()
-
-	// Output: header line (skip) + data lines prefixed with mission short ID
-	lines := strings.Split(strings.TrimSuffix(buf.String(), "\n"), "\n")
-	// First line is the header — fzf will use it if --header-lines is set,
-	// but since the caller already has headers, skip it
-	for i, line := range lines {
-		if i == 0 {
-			continue // skip header
-		}
-		idx := i - 1
-		if idx < len(rows) {
-			fmt.Printf("%s\t%s\n", rows[idx].shortID, line)
-		}
-	}
-
-	return nil
+	return rows, nil
 }
 
 // appendSubstringMatches walks ListMissions and appends rows for missions
@@ -165,7 +189,7 @@ func runMissionSearchFzf(cmd *cobra.Command, args []string) error {
 // substringMergeCap. ListMissions errors are tolerated silently — FTS
 // results alone are returned.
 func appendSubstringMatches(
-	client *server.Client,
+	client missionSearchClient,
 	cfg *config.AgencConfig,
 	rows []searchFzfRow,
 	query string,
@@ -194,9 +218,10 @@ func appendSubstringMatches(
 		repo := formatRepoDisplayForPicker(m.GitRepo, m.IsAdjutant, cfg)
 		lastPrompt := formatLastPrompt(m.LastUserPromptAt, m.CreatedAt)
 		rows = append(rows, searchFzfRow{
-			shortID:  m.ShortID,
-			cols:     []string{m.ShortID, attachedDotForPicker(m.IsAttached), lastPrompt, session, repo, ""},
-			sortTime: missionRecency(m.LastUserPromptAt, m.CreatedAt),
+			missionID: m.ID,
+			shortID:   m.ShortID,
+			cols:      []string{m.ShortID, attachedDotForPicker(m.IsAttached), lastPrompt, session, repo, ""},
+			sortTime:  missionRecency(m.LastUserPromptAt, m.CreatedAt),
 		})
 	}
 	return rows
