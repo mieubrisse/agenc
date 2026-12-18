@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.19.0](https://github.com/swade1987/agenc/compare/v0.18.0...v0.19.0) (2026-12-18)
+
+
+### Features
+
+* **rex:** switch to the mission's tab after Attach Mission ([#98](https://github.com/swade1987/agenc/issues/98)) ([e2c0298](https://github.com/swade1987/agenc/commit/e2c02986b99b89e4a5df15c06ecfe41021c7c7e2))
+* **server:** take the daemon's PATH from the user's shell ([#88](https://github.com/swade1987/agenc/issues/88)) ([dd3b42a](https://github.com/swade1987/agenc/commit/dd3b42a52ebf388e7a6dea80690a68b57a04566e))
+
+
+### Bug Fixes
+
+* **build:** format-check with the pinned toolchain's gofmt ([#95](https://github.com/swade1987/agenc/issues/95)) ([0f12d1a](https://github.com/swade1987/agenc/commit/0f12d1abae9f186f71f7a6bfea58141a5fd4427a))
+* **claude:** resolve the claude binary reliably and fail loudly when it is missing ([#99](https://github.com/swade1987/agenc/issues/99)) ([30e78ed](https://github.com/swade1987/agenc/commit/30e78ed0fbe6419e3c96e16ab5beb9f6f767dd03))
+* **cron:** validate the repo before it becomes a command argument ([#100](https://github.com/swade1987/agenc/issues/100)) ([9728700](https://github.com/swade1987/agenc/commit/9728700f327ed999236928bf3ce2bf0b8da1f1ea))
+* **repo:** clone repos atomically and stop a clone when its caller gives up ([#96](https://github.com/swade1987/agenc/issues/96)) ([38f4a2f](https://github.com/swade1987/agenc/commit/38f4a2fc2e7b722eba7dec14c5683d4faf9987cd))
+* **rex:** switch to a new mission's tab after the palette creates it ([#91](https://github.com/swade1987/agenc/issues/91)) ([bc6838c](https://github.com/swade1987/agenc/commit/bc6838cb84593545f341e696ebe8d336dcbc90b4))
+
 ## [0.18.0](https://github.com/swade1987/agenc/compare/v0.17.0...v0.18.0) (2026-12-15)
 
 
