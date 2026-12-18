@@ -87,6 +87,7 @@ func TestHelpTextFlagReferencesExist(t *testing.T) {
 var handWrittenDocRelFilepaths = []string{
 	"../docs/1password.md",
 	"../docs/authentication.md",
+	"../docs/compatibility.md",
 	"../docs/configuration.md",
 	"../docs/contributing.md",
 	"../docs/getting-started.md",

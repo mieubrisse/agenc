@@ -44,6 +44,7 @@ nav = [
     { "Configuration" = "configuration.md" },
     { "CLI commands" = "cli/agenc.md" },
     { "Upgrading" = "upgrading.md" },
+    { "What 1.0 promises" = "compatibility.md" },
   ] },
   { "Help" = [
     { "Troubleshooting" = "troubleshooting.md" },

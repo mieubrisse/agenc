@@ -3,7 +3,7 @@ Upgrading
 
 This page lists every release change that can break an existing setup, newest first, each with what to do when you upgrade. Read it before `brew upgrade agenc`. The full list of changes in each release is in [`CHANGELOG.md`](https://github.com/swade1987/agenc/blob/main/CHANGELOG.md).
 
-An entry is written in the pull request that makes the change, marked *Not yet released.* until a release ships it.
+An entry is written in the pull request that makes the change, marked *Not yet released.* until a release ships it. [What 1.0 promises](compatibility.md) says which changes count as breaking.
 
 Breaking Changes
 ----------------
