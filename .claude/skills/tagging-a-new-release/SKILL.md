@@ -23,7 +23,7 @@ Invariants
 
 **Merging the release pull request needs the user's explicit approval of that version.** Approval for 0.17.0 is not approval for 0.17.1, and the pull request's version moves whenever a commit lands on `main`, so the approval is for the head commit you showed them.
 
-**Edit the release only through `main`.** release-please rewrites its own branch on every push to `main`, so a commit pushed to the release pull request is lost. To change the changelog wording or the version, change `main` (a commit with a `Release-As: x.y.z` footer sets the version).
+**Edit the release only through `main`.** release-please rewrites its own branch on every push to `main`, so a commit pushed to the release pull request is lost. To change the changelog wording or the version, change `main`. A `Release-As: x.y.z` footer on a commit on `main` sets the version, but this repository squash-merges and GitHub builds the squash message from the pull request, not the commit: when #119 carried the footer for 1.0.0, the commit on `main` kept only the subject and sign-off and release-please proposed 0.19.2. So put the footer in the squash message itself, `gh pr merge <number> --squash --body "Release-As: x.y.z"`, and read the merge commit's message on `main` afterwards to confirm it is there.
 
 Workflow
 --------
@@ -57,7 +57,7 @@ Show the user:
 3. The breaking changes and their `docs/upgrading.md` entries, or that the release breaks nothing
 
 <confirmation-gate>
-STOP and wait for the user to approve that version. If they want a different number, land a `Release-As:` commit on `main` and show them the updated pull request.
+STOP and wait for the user to approve that version. If they want a different number, land a `Release-As:` footer on `main` as above and show them the updated pull request.
 </confirmation-gate>
 
 ### 4. Merge it
