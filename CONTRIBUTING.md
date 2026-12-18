@@ -90,11 +90,11 @@ Releases
 
 Contributors do not cut releases. [release-please](https://github.com/googleapis/release-please) reads the Conventional Commit messages on `main` and keeps a release pull request open with the next version and its changelog, so that pull request is where to see what the next release holds. A maintainer merges it to publish the release: release-please tags the commit and creates the GitHub release, and the same workflow builds the archives with GoReleaser and uploads them. Homebrew users get it through [swade1987/homebrew-tap](https://github.com/swade1987/homebrew-tap), which builds the formula from the release's source.
 
-The commit type decides the version. While agenc is below 1.0, `fix` produces a patch release, and `feat` or a breaking change (a `!` after the type, or a `BREAKING CHANGE:` footer) a minor release.
+The commit type decides the version, following [semantic versioning](https://semver.org): `fix` produces a patch release, `feat` a minor release, and a breaking change (a `!` after the type, or a `BREAKING CHANGE:` footer) a major release. [What 1.0 promises](docs/compatibility.md) says which changes count as breaking.
 
 release-please runs as a GitHub App installed on this repository, not with the workflow's built-in token, because GitHub runs no checks on a pull request that the built-in token opens. The App needs these repository permissions and nothing else: Contents read and write, Pull requests read and write, Issues read and write, and Metadata read. Its client ID and private key are the repository secrets `RELEASE_APP_CLIENT_ID` and `RELEASE_APP_PRIVATE_KEY`, and `signoff` in `release-please-config.json` must name the App's bot account. The release workflow stops with an error that says what to fix if a secret or the sign-off is wrong.
 
-`CHANGELOG.md` is generated; do not edit it. [`docs/upgrading.md`](docs/upgrading.md) is written by hand and records only changes that can break an existing setup, each with what to do on upgrade. If your change removes or renames a command, flag or config key, or changes behaviour an existing setup relies on, mark the commit as breaking and add an entry there in the same pull request.
+`CHANGELOG.md` is generated; do not edit it. [`docs/upgrading.md`](docs/upgrading.md) is written by hand and records only changes that can break an existing setup, each with what to do on upgrade. If your change breaks something [What 1.0 promises](docs/compatibility.md) covers, such as removing or renaming a command, flag or config key, mark the commit as breaking and add an entry there in the same pull request. A breaking change waits for the next major version.
 
 ### When a published release fails verification
 

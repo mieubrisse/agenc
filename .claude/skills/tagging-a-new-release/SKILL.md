@@ -38,7 +38,7 @@ gh pr diff <number> --repo swade1987/agenc
 
 If there is none, nothing releasable has merged since the last release: `docs`, `ci`, `test` and `chore` commits do not make one. Say so rather than forcing a release.
 
-Check the version against the commits in it. While agenc is below 1.0, `release-please-config.json` sets `bump-minor-pre-major`, so a breaking change bumps the minor version and a `feat` does too; only `fix` alone gives a patch.
+Check the version against the commits in it. From 1.0, a breaking change bumps the major version, a `feat` the minor version, and `fix` alone gives a patch. A breaking change is anything `docs/compatibility.md` promises to keep, so a major release should be rare and deliberate: if one appears, confirm with the user that they mean to ship 2.0 rather than hold the change.
 
 ### 2. Check the upgrade guide covers every breaking change
 
