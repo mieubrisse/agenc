@@ -79,7 +79,7 @@ COVERAGE_EXCLUDE_PATTERNS := \
 	/cmd/genprime$$ \
 	/internal/version$$
 
-.PHONY: bin build check clean tools compile docs e2e e2e-palette fmt genprime rex-smoke setup test test-env test-env-clean vulncheck
+.PHONY: bin build check clean tools compile docs docs-serve docs-site e2e e2e-palette fmt genprime rex-smoke setup test test-env test-env-clean vulncheck
 
 setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
@@ -220,6 +220,20 @@ build: genprime docs setup check compile
 
 docs: genprime
 	go run ./cmd/gendocs
+
+# Builds the documentation site into site/ from docs/ and zensical.toml, in a
+# Python virtual environment kept inside the repo (.venv-docs/, git-ignored).
+docs-site: .venv-docs/.installed
+	.venv-docs/bin/zensical build --clean
+
+# Serves the documentation site locally with live reload.
+docs-serve: .venv-docs/.installed
+	.venv-docs/bin/zensical serve
+
+.venv-docs/.installed: requirements-docs.txt
+	python3 -m venv .venv-docs
+	.venv-docs/bin/pip install --quiet -r requirements-docs.txt
+	@touch $@
 
 genprime:
 	@# Ensure embed placeholder exists before Go compilation (fresh checkout)

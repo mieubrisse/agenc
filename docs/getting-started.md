@@ -66,10 +66,22 @@ You will want to do work on the side while Claude is busy. Press `ctrl-y` to ope
 - open a side shell in the current mission's workspace ("Side Shell" or `ctrl-p`)
 - check your notifications ("Notification Center" or `ctrl-n`)
 - launch a side mission ("New Mission", "Side Claude" or "Quick Claude")
-- switch between running missions ("Switch Mission" or `ctrl-m`)
+- switch between running missions ("Attach Mission" or `ctrl-m`)
 - send feedback about AgenC ("Send Feedback")
 
 These commands are cheap; use them freely. AgenC is designed for having ten or more threads going at once.
+
+Starting a mission from the palette goes like this. A repo you pick through "Github Repo" is cloned into your repo library the first time, and is listed by name after that:
+
+```mermaid
+flowchart TD
+    A["Press ctrl-y"] --> B["Command palette"]
+    B -->|"New Mission"| C["Pick a repo"]
+    C -->|"Github Repo"| D["Clone it into<br/>your repo library"]
+    C -->|"a repo in the list"| E["Copy it into the<br/>mission's own folder"]
+    D --> E
+    E --> F["Claude starts in a<br/>new window"]
+```
 
 You can add your own palette commands and hotkeys with `agenc config paletteCommand`. For example, this adds a command that sets up a new GitHub repository:
 

@@ -28,3 +28,12 @@ updates:
         update-types:
           - "minor"
           - "patch"
+  # Zensical, pinned in requirements-docs.txt, builds the documentation site.
+  - package-ecosystem: "pip"
+    directory: "/"
+    schedule:
+      interval: "monthly"
+    cooldown:
+      default-days: 7
+    commit-message:
+      prefix: "ci"

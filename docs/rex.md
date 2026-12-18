@@ -45,3 +45,18 @@ Claude Code also reports its state to Rex itself, with Rex's program-status sequ
 The mission's own Claude pane is labelled `Mission Claude <id>`, so on a phone you can tell it from a shell you opened yourself.
 
 `agenc rex uninject` removes the keybindings again. The [configuration reference](configuration.md) covers the setting in full.
+
+Where a mission's tab lives
+---------------------------
+
+AgenC keeps a Rex session of its own, the pool (`agenc-pool` by default), where every mission's tab starts. A tab is in exactly one session at a time, so attaching and detaching move it. "Attach Mission" moves the tab into the session you pressed the key in, and "Detach Mission" moves it back to the pool, where the mission keeps running:
+
+```mermaid
+flowchart TB
+    N["New mission"] --> Y["Your session"]
+    N -->|"headless"| P["Pool session"]
+    P -->|"Attach Mission"| Y
+    Y -->|"Detach Mission"| P
+```
+
+A mission left in the pool runs until you stop it, or until the idle timeout stops it once Claude has been idle for 30 minutes.

@@ -1,7 +1,7 @@
 How AgenC works
 ===============
 
-![](../readme-images/architecture.png)
+![Diagram: a daemon syncs the repo library from remotes and copies your global Claude config into a tracking repo. Each mission, shown in its own tmux window, runs Claude inside a wrapper, working in its own repo copy cloned from the library and a pinned copy of the global Claude config.](images/architecture.png)
 
 AgenC is a few cooperating parts: missions, a wrapper for each mission, a background server and a shared repo library. This page describes what each does for you. The [system architecture](system-architecture.md) describes the code.
 
@@ -17,6 +17,21 @@ When you create a mission, AgenC:
 3. **Starts a wrapper process** that supervises the Claude session.
 
 Missions are disposable. You can stop them, resume them or archive them. Work persists because each mission is a real Git repository: commit and push as usual.
+
+Stopping a mission ends its wrapper and Claude but keeps its folder, and archiving also hides it from `agenc mission ls`. Attaching to a stopped or archived mission starts it again where it left off:
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    [*] --> Live : mission new
+    Live --> STOPPED : stop, idle timeout<br/>(detached only)<br/>or Claude exits
+    STOPPED --> Live : attach
+    Live --> ARCHIVED : archive
+    STOPPED --> ARCHIVED : archive
+    ARCHIVED --> Live : attach
+```
+
+"Live" is not a status itself. It covers every status a running mission can show (`IDLE`, `BUSY`, `WAITING`, `QUOTA` or `RUNNING`), and the diagram under "Monitoring it" below breaks them down.
 
 Missions working together
 -------------------------
@@ -39,6 +54,22 @@ agenc mission inspect <mission-id>
 ```
 
 `IDLE` means the child's Claude has finished its turn and is waiting for input.
+
+While a mission runs, its status follows what its Claude is doing:
+
+```mermaid
+stateDiagram-v2
+    direction TB
+    IDLE --> BUSY : you send a prompt
+    BUSY --> IDLE : turn ends
+    BUSY --> WAITING : asks permission
+    WAITING --> BUSY : you approve
+    BUSY --> QUOTA : usage limit hit
+    QUOTA --> BUSY : limit resets
+    QUOTA --> IDLE : Claude gives up
+```
+
+`WAITING` means Claude is asking you for something, usually permission to run a tool. `QUOTA` means the turn stopped on your account's usage limit; Claude Code may pick it up again when the limit resets, so AgenC does not treat it as finished. `RUNNING` means the wrapper is alive but did not report what Claude is doing.
 
 **Reading what it did:**
 

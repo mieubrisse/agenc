@@ -1,0 +1,79 @@
+# Zensical configuration for the AgenC documentation site.
+# Built from docs/ and published to GitHub Pages by .github/workflows/docs.yml.
+
+[project]
+site_name = "AgenC"
+site_description = "Run many Claude Code missions in parallel, each in its own repo clone."
+site_url = "https://swade1987.github.io/agenc/"
+repo_url = "https://github.com/swade1987/agenc"
+repo_name = "swade1987/agenc"
+edit_uri = "edit/main/docs/"
+docs_dir = "docs"
+strict = true
+
+# Working documents for the people building AgenC. Excluded files are neither
+# built nor served, and a file added to these paths later is excluded too.
+exclude_docs = """
+plans/
+superpowers/
+research/
+design/
+research-background-coding-agents-2026.md
+metrics-baseline.md
+2026-02-16_demo-script.md
+"""
+
+# Built and searchable, but kept out of the sidebar: only agenc.md is listed.
+not_in_nav = """
+cli/agenc_*.md
+"""
+
+nav = [
+  { "Home" = "index.md" },
+  { "Get started" = [
+    { "Installation" = "installation.md" },
+    { "Your first mission" = "getting-started.md" },
+    { "How it works" = "how-it-works.md" },
+  ] },
+  { "Guides" = [
+    { "Rex terminal" = "rex.md" },
+    { "1Password secrets" = "1password.md" },
+    { "Authentication" = "authentication.md" },
+  ] },
+  { "Reference" = [
+    { "Configuration" = "configuration.md" },
+    { "CLI commands" = "cli/agenc.md" },
+    { "Upgrading" = "upgrading.md" },
+  ] },
+  { "Help" = [
+    { "Troubleshooting" = "troubleshooting.md" },
+    { "Verifying releases" = "verifying-releases.md" },
+    { "Contributing" = "contributing.md" },
+    { "Architecture" = "system-architecture.md" },
+  ] },
+]
+
+[project.theme]
+features = [
+  "content.action.edit",
+  "content.code.copy",
+  "navigation.instant",
+  "navigation.instant.prefetch",
+  "navigation.sections",
+  "navigation.top",
+  "navigation.tracking",
+  "search.suggest",
+  "search.highlight",
+]
+
+[[project.theme.palette]]
+scheme = "default"
+media = "(prefers-color-scheme: light)"
+toggle.icon = "lucide/sun"
+toggle.name = "Switch to dark mode"
+
+[[project.theme.palette]]
+scheme = "slate"
+media = "(prefers-color-scheme: dark)"
+toggle.icon = "lucide/moon"
+toggle.name = "Switch to light mode"

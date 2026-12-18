@@ -50,24 +50,22 @@ agenc config set claudeCodeOAuthToken ""
 How token passthrough works
 ----------------------------
 
-When a token file is present and non-empty, the wrapper reads it and passes it
-to Claude via the `CLAUDE_CODE_OAUTH_TOKEN` environment variable:
+Each time the wrapper starts Claude, it checks the token file. When the file is
+present and non-empty, the wrapper passes the token to Claude in the
+`CLAUDE_CODE_OAUTH_TOKEN` environment variable. When there is no token, it
+leaves the variable out and Claude uses its native Keychain credentials:
 
-```
-Token file (cache/oauth-token)
-        │
-        ▼
-   Wrapper reads file
-        │
-        ▼
-   CLAUDE_CODE_OAUTH_TOKEN env var
-        │
-        ▼
-   Claude Code authenticates
+```mermaid
+flowchart TD
+    A["Wrapper starts Claude"] --> B{"Token in<br/>cache/oauth-token?"}
+    B -->|yes| C["Sets CLAUDE_CODE_OAUTH_TOKEN"]
+    B -->|no| D["Leaves it unset"]
+    C --> E["Claude signs in<br/>with the token"]
+    D --> F["Claude uses the login from<br/>claude auth login"]
 ```
 
-When no token file exists, the wrapper omits the environment variable and Claude
-uses its native Keychain credentials.
+A mission's own environment variables (`--env`) cannot set
+`CLAUDE_CODE_OAUTH_TOKEN`: AgenC refuses or drops that name.
 
 Headless missions
 -----------------

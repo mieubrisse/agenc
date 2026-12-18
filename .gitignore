@@ -2,6 +2,10 @@
 /_build/
 /dist/
 
+# Documentation site build output and its Python environment
+/site/
+/.venv-docs/
+
 # Test environment
 /_test-env
 
