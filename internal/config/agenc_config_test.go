@@ -1893,3 +1893,16 @@ func TestBuiltinPaletteTextNamesNoTerminalBackend(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateCronRepo(t *testing.T) {
+	for _, ok := range []string{"", "github.com/owner/repo", "github.com/o/.github"} {
+		if err := ValidateCronRepo(ok); err != nil {
+			t.Errorf("ValidateCronRepo(%q) = %v, want nil", ok, err)
+		}
+	}
+	for _, bad := range []string{"-x", "../evil", "owner/repo", "https://github.com/o/r", "github.com/-x/y", "github.com/o/-y", "github.com/../y", "github.com/o/r/extra"} {
+		if err := ValidateCronRepo(bad); err == nil {
+			t.Errorf("ValidateCronRepo(%q) = nil, want error", bad)
+		}
+	}
+}

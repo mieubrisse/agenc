@@ -1089,6 +1089,35 @@ run_test "config cron rm rejects missing cron" \
     1 \
     "${agenc_test}" config cron rm nonexistent
 
+# A repo that starts with '-' would be read as a flag by the `mission new`
+# command line the cron builds (issue #97), so it is refused at creation. The
+# CLI rejects it while resolving the repo, before the request reaches the
+# server; the server-side check is covered by the Go handler tests. A valid
+# cron is added first so the ls checks inspect a populated table.
+run_test "config cron add accepts a blank-mission cron" \
+    0 \
+    "${agenc_test}" config cron add repo-ok-cron --schedule="0 9 * * *" --prompt="p"
+
+run_test "config cron add rejects a repo starting with a dash" \
+    1 \
+    "${agenc_test}" config cron add repo-bad-cron --schedule="0 9 * * *" --prompt="p" --repo=-x
+
+run_test_output_contains "config cron ls lists the blank-mission cron" \
+    "repo-ok-cron" \
+    "${agenc_test}" config cron ls
+
+run_test_output_lacks "config cron ls does not list the dash-repo cron" \
+    "repo-bad-cron" \
+    "${agenc_test}" config cron ls
+
+run_test "config cron update rejects a repo starting with a dash" \
+    1 \
+    "${agenc_test}" config cron update repo-ok-cron --repo=-x
+
+run_test "config cron rm removes repo-ok-cron" \
+    0 \
+    "${agenc_test}" config cron rm repo-ok-cron
+
 echo ""
 echo "--- Cron quiet monitoring, part 1: plant the failure (agenc-inrf) ---"
 # The failure being induced: a cron that is configured, repeatedly due, and

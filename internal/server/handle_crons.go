@@ -87,6 +87,9 @@ func (s *Server) handleCreateCron(w http.ResponseWriter, r *http.Request) error 
 	if req.Prompt == "" {
 		return newHTTPError(http.StatusBadRequest, "prompt cannot be empty")
 	}
+	if err := config.ValidateCronRepo(req.Repo); err != nil {
+		return newHTTPErrorf(http.StatusBadRequest, "%s", err.Error())
+	}
 
 	// Wait for shell PATH before taking the config lock, never while holding
 	// it: the lock is shared across processes and has no timeout.
@@ -137,6 +140,12 @@ func (s *Server) handleUpdateCron(w http.ResponseWriter, r *http.Request) error 
 	var req UpdateCronRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		return newHTTPError(http.StatusBadRequest, "invalid request body")
+	}
+
+	if req.Repo != nil {
+		if err := config.ValidateCronRepo(*req.Repo); err != nil {
+			return newHTTPErrorf(http.StatusBadRequest, "%s", err.Error())
+		}
 	}
 
 	// Wait for shell PATH before taking the config lock, never while holding

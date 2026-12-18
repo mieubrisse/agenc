@@ -473,29 +473,13 @@ func ParseRepoReference(ref string, preferSSH bool, defaultOwner string) (repoNa
 	return repoName, cloneURL, nil
 }
 
-// gitHubNameRegex matches the characters GitHub allows in an owner or repo
-// name: ASCII letters, digits, '-', '_' and '.'.
-var gitHubNameRegex = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
-
-// validateGitHubName reports whether name, the kind component ("owner", "repo"
-// or "host") of a repo name, is safe to use as one path segment of the repo
-// library and as part of a clone URL. Beyond GitHub's character set it rejects
-// "." and "..", which would move the library path, and a leading '-', which git
-// could read as an option. A leading '.' is otherwise valid (".github").
-func validateGitHubName(kind string, name string) error {
-	if name == "." || name == ".." || strings.HasPrefix(name, "-") || !gitHubNameRegex.MatchString(name) {
-		return fmt.Errorf("%s '%s' is not a valid GitHub name", kind, name)
-	}
-	return nil
-}
-
-// validateOwnerAndRepo applies validateGitHubName to both components of a
+// validateOwnerAndRepo applies config.ValidateGitHubName to both components of a
 // GitHub repository, owner first.
 func validateOwnerAndRepo(owner string, repo string) error {
-	if err := validateGitHubName("owner", owner); err != nil {
+	if err := config.ValidateGitHubName("owner", owner); err != nil {
 		return err
 	}
-	return validateGitHubName("repo", repo)
+	return config.ValidateGitHubName("repo", repo)
 }
 
 // ValidateRepoName checks that repoName is a canonical library repo name,
@@ -508,7 +492,7 @@ func ValidateRepoName(repoName string) error {
 		return stacktrace.NewError("invalid repo name '%s'; expected 'host/owner/repo'", repoName)
 	}
 	for i, kind := range []string{"host", "owner", "repo"} {
-		if err := validateGitHubName(kind, parts[i]); err != nil {
+		if err := config.ValidateGitHubName(kind, parts[i]); err != nil {
 			return stacktrace.NewError("invalid repo name '%s': %v", repoName, err)
 		}
 	}
