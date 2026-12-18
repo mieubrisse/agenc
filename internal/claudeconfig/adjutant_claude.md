@@ -228,6 +228,8 @@ agenc server stop
 - 🟢 Claude finished its turn and is waiting for the next prompt.
 - No emoji means the mission's wrapper is not running.
 
+Claude Code also reports its own state to Rex through Rex's program-status sequence (OSC 7501): working, blocked on a permission (naming what it wants to do), idle, or done. Rex draws that on unfocused tab headers and in its session picker. AgenC passes it through unchanged and adds nothing of its own; the emoji stays because it is part of the tab name, which the iPhone app shows. This was seen with Claude Code 2.1.352; if a mission tab never shows Rex's own status, the user's Claude Code may be older.
+
 Missions started before upgrading AgenC do not report status; reload them (`agenc mission reload`) to get live status.
 
 The emoji shows in the Rex Mac and iPhone apps. Under tmux, tab names carry no status emoji; tmux keeps its tab colours.
@@ -257,9 +259,8 @@ Only `-n` (no prefix) keybindings are installed; a command bound through a tmux 
 
 `agenc mission send-keys` takes the same tmux key names under either backend. Under Rex each name is translated, and a name Rex cannot send (for example `C-'`, `C-.`, `S-a` or `F13`) is refused before anything is sent. It reads stdin only when no keys are given or at a key that is exactly `-`, where the piped text takes that key's place.
 
-**Not working yet under Rex.** Do not promise these:
+**Not working yet under Rex.** Do not promise this:
 
-- Rex's own program-status signal (OSC 7501) is not used. Mission status shows only as the tab-name emoji above.
 - Side Draft opens its split and takes focus; tmux opened it without taking focus. The finished draft is pasted into the mission's block.
 
 Trusting MCP Servers

@@ -40,6 +40,8 @@ A Rex tab's title starts with the mission's state:
 - 🟡 working, or waiting out a usage limit
 - 🟢 finished its turn and waiting for you
 
+Claude Code also reports its state to Rex itself, with Rex's program-status sequence (OSC 7501), so an unfocused mission tab shows Rex's own working spinner or blocked symbol as well. AgenC passes this through unchanged.
+
 The mission's own Claude pane is labelled `Mission Claude <id>`, so on a phone you can tell it from a shell you opened yourself.
 
 `agenc rex uninject` removes the keybindings again. The [configuration reference](configuration.md) covers the setting in full.
