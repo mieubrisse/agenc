@@ -79,7 +79,7 @@ COVERAGE_EXCLUDE_PATTERNS := \
 	/cmd/genprime$$ \
 	/internal/version$$
 
-.PHONY: bin build check clean tools compile docs e2e e2e-palette genprime rex-smoke setup test test-env test-env-clean vulncheck
+.PHONY: bin build check clean tools compile docs e2e e2e-palette fmt genprime rex-smoke setup test test-env test-env-clean vulncheck
 
 setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
@@ -116,6 +116,10 @@ vulncheck: genprime $(GOVULNCHECK)
 	@root="$$(go env GOROOT)"; GOROOT="$$root" PATH="$$root/bin:$$PATH" "$(GOVULNCHECK)" ./...
 	@echo "✓ Vulncheck OK"
 
+# Formats with the gofmt of the pinned toolchain, the one `make check` and CI use.
+fmt:
+	@"$$(go env GOROOT)/bin/gofmt" -w .
+
 check: setup genprime tools
 	@scripts/pre-commit-hook-test.sh
 	@echo "Checking module tidiness..."
@@ -133,12 +137,16 @@ check: setup genprime tools
 	fi
 	@echo "✓ Modules OK"
 	@echo "Checking code formatting..."
-	@unformatted=$$(gofmt -l .); \
+	@# gofmt's output changes between Go releases, so run the gofmt that ships
+	@# with the toolchain GOTOOLCHAIN pins, never whichever gofmt is on PATH.
+	@gofmt="$$(go env GOROOT)/bin/gofmt"; \
+	if [ ! -x "$$gofmt" ]; then echo "❌ No gofmt at $$gofmt"; exit 1; fi; \
+	unformatted=$$("$$gofmt" -l .); \
 	if [ -n "$$unformatted" ]; then \
 		echo "❌ Files need formatting:"; \
 		echo "$$unformatted"; \
 		echo ""; \
-		echo "Run: gofmt -w ."; \
+		echo "Run: make fmt"; \
 		exit 1; \
 	fi
 	@echo "✓ Formatting OK"
