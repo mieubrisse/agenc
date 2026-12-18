@@ -268,10 +268,16 @@ Key File Locations
 - The AgenC SQLite database lives at `~/.agenc/database.sqlite`.
 - Claude's JSONL files live at `~/.claude/projects/`, **not** any `claude-config` directory.
 
-Issue Tracking
---------------
+Issues and Pull Requests
+------------------------
 
-This fork (`swade1987/agenc`) tracks its work as GitHub issues and milestones on the fork itself: `gh issue list --repo swade1987/agenc`. Changes land through pull requests against the fork's `main`, never by pushing to `main` directly. The Rex work is tracked by epic #1 and milestones M0 to M5. Upstream (`mieubrisse/agenc`) tracks its own work elsewhere; do not file fork work there.
+This fork (`swade1987/agenc`) tracks its work as GitHub issues and milestones on the fork itself: `gh issue list --repo swade1987/agenc`. Upstream (`mieubrisse/agenc`) tracks its own work elsewhere; do not file fork work there. Changes land through squash-merged pull requests against the fork's `main`, never by pushing to `main` directly.
+
+`CONTRIBUTING.md` is the source for how a change gets merged; read it before you open your first pull request. The points below are the ones agents have missed. They do not apply to the pull requests release-please and Dependabot open themselves.
+
+- **Start from an issue.** Find the existing issue or open one yourself with `gh issue create`, and put it in the open milestone (if none is open, say so in the issue rather than creating one). This holds when the work arrives as a request in chat, which is exactly when it gets skipped: #105 and #106 were opened from chat with no issue (#106 was linked to #107 only after the maintainer caught it), while the pull requests before them that began from an existing issue (#96, #98 to #100, #102 and #104) all closed it. CONTRIBUTING.md exempts only a typo or a broken link. For those, this repo's convention is a `No issue: <why>` line in place of the `Closes` line, so a reviewer can see the call.
+- **Fill in `.github/pull_request_template.md`** rather than writing your own description, completing its first line, `Closes #`, with the issue number. That line is what closes the issue when the pull request merges, and the template's "How verified" section is where a reviewer looks for the commands you ran.
+- **Update the docs in the same pull request** when what a user sees changes. `docs/` is also published as the documentation website, so link between pages with relative paths and to anything outside `docs/` with its full GitHub URL; the `docs build` check fails on a link to a page or heading that does not exist. CONTRIBUTING.md's "Documentation site" section covers the rest.
 
 Banned Skills
 -------------
