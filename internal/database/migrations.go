@@ -33,6 +33,7 @@ const (
 	addSourceMetadataColumnSQL         = `ALTER TABLE missions ADD COLUMN source_metadata TEXT;`
 	addClaudePassthroughArgsColumnSQL  = `ALTER TABLE missions ADD COLUMN claude_passthrough_args TEXT;`
 	addClaudeEnvColumnSQL              = `ALTER TABLE missions ADD COLUMN claude_env TEXT;`
+	addUnattendedColumnSQL             = `ALTER TABLE missions ADD COLUMN unattended INTEGER;`
 
 	createSessionsTableSQL = `CREATE TABLE IF NOT EXISTS sessions (
 	id TEXT PRIMARY KEY,
@@ -870,5 +871,24 @@ func migrateAddClaudeEnv(conn *sql.DB) error {
 	}
 
 	_, err = conn.Exec(addClaudeEnvColumnSQL)
+	return err
+}
+
+// migrateAddUnattended idempotently adds the unattended column, which records
+// whether nobody is expected to be at the mission's terminal: 1 for a cron or
+// headless mission, 0 for one a person started. Nullable, with no backfill, so
+// rows created before this migration stay NULL and IsUnattended falls back to
+// the mission's source for them.
+func migrateAddUnattended(conn *sql.DB) error {
+	columns, err := getColumnNames(conn)
+	if err != nil {
+		return err
+	}
+
+	if columns["unattended"] {
+		return nil
+	}
+
+	_, err = conn.Exec(addUnattendedColumnSQL)
 	return err
 }

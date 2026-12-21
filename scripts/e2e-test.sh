@@ -4565,6 +4565,112 @@ else
     fi
 fi
 
+# A mission a person started is theirs to keep or stop: the idle timeout only
+# reclaims unattended missions (headless, or fired by cron). Every other mission
+# in this suite is --headless, so this one is created without it, the way a
+# person starts one, and is then made as reapable as the headless mission above
+# was: genuinely idle, past the threshold, and attached to no session (with no
+# TMUX in the environment, a non-headless create lives in the pool only). The
+# assertion that the headless mission above was reaped is what shows the loop
+# was running and the backdating works; this one shows it skips a person's
+# mission all the same.
+#
+# The wrapper must first report a state, for the same reason as above: without
+# it there is no way to know the mission was IDLE when the scans ran, and an
+# environment with no wrapper state skips rather than passes. It is driven BUSY
+# first (proof the socket answers), then IDLE, and only then backdated.
+attended_mission_short_id=$(create_mission_and_echo_short_id --blank --no-focus)
+attended_mission_uuid=""
+if [ -n "${attended_mission_short_id}" ]; then
+    attended_mission_uuid=$(sqlite3 "${idle_db_filepath}" \
+        "SELECT id FROM missions WHERE id LIKE '${attended_mission_short_id}%';" 2>/dev/null || echo "")
+fi
+
+attended_state_observable="no"
+attended_probe_died="no"
+if [ -n "${attended_mission_uuid}" ]; then
+    attended_probe_deadline=$((SECONDS + 20))
+    while [ "${SECONDS}" -lt "${attended_probe_deadline}" ]; do
+        "${agenc_test}" mission send claude-update "${attended_mission_uuid}" UserPromptSubmit >/dev/null 2>&1 || true
+        if command_output_matches "^Status:[[:space:]]+BUSY([[:space:]]|$)" \
+            "${agenc_test}" mission inspect "${attended_mission_uuid}"; then
+            attended_state_observable="yes"
+            break
+        fi
+        sleep 2
+    done
+    if [ "${attended_state_observable}" != "yes" ] && [ "${last_command_exit:-0}" -ne 0 ]; then
+        attended_probe_died="yes"
+    fi
+fi
+
+# Idle, not busy: a busy mission is spared by the busy veto whoever started it,
+# so only an idle one tests the rule this section is about.
+attended_went_idle="no"
+if [ "${attended_state_observable}" = "yes" ]; then
+    "${agenc_test}" mission send claude-update "${attended_mission_uuid}" Stop >/dev/null 2>&1 || true
+    if await_mission_status "${attended_mission_uuid}" "IDLE"; then
+        attended_went_idle="yes"
+    fi
+fi
+
+attended_backdate_died="no"
+if [ "${attended_went_idle}" = "yes" ]; then
+    if ! sqlite3 -cmd ".timeout 5000" "${idle_db_filepath}" \
+        "UPDATE missions SET created_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now', '-40 minutes') WHERE id = '${attended_mission_uuid}';" 2>/dev/null; then
+        attended_backdate_died="yes"
+    fi
+fi
+
+print_attended_mission_logs() {
+    echo "    Server log for ${attended_mission_short_id:-none}:"
+    grep -F "${attended_mission_short_id:-none}" "${test_env_dirpath}/server/server.log" 2>/dev/null | tail -5 | sed 's/^/      /' || true
+    echo "    Wrapper claude_update log:"
+    grep -F "claude_update" "${test_env_dirpath}/missions/${attended_mission_uuid}/wrapper.log" 2>/dev/null | tail -5 | sed 's/^/      /' || true
+}
+
+attended_checks=("idle timeout spares a mission a person started" "idle timeout logs no stop for a person's mission")
+if [ "${attended_probe_died}" = "yes" ]; then
+    for attended_check in "${attended_checks[@]}"; do
+        total=$((total + 1))
+        printf "  %-50s " "${attended_check}..."
+        echo "FAIL (the state probe itself died: mission inspect exited ${last_command_exit}, mission=${attended_mission_short_id})"
+        failed=$((failed + 1))
+    done
+    print_attended_mission_logs
+elif [ "${attended_state_observable}" != "yes" ]; then
+    attended_observed_status="$("${agenc_test}" mission inspect "${attended_mission_uuid:-none}" 2>&1 \
+        | grep -E "^Status:" | head -1 | tr -s ' ' || true)"
+    for attended_check in "${attended_checks[@]}"; do
+        total=$((total + 1))
+        printf "  %-50s " "${attended_check}..."
+        record_skip "${SKIP_CLASS_NO_WRAPPER_STATE}" "no wrapper state in this environment: mission=${attended_mission_short_id:-none}, saw '${attended_observed_status:-<no status line>}', wanted BUSY" "${attended_check}"
+    done
+    print_attended_mission_logs
+elif [ "${attended_went_idle}" != "yes" ] || [ "${attended_backdate_died}" = "yes" ]; then
+    for attended_check in "${attended_checks[@]}"; do
+        total=$((total + 1))
+        printf "  %-50s " "${attended_check}..."
+        echo "FAIL (could not make the mission idle and past the threshold: went_idle=${attended_went_idle}, backdate_died=${attended_backdate_died}, mission=${attended_mission_short_id})"
+        failed=$((failed + 1))
+    done
+    print_attended_mission_logs
+else
+    # Long enough for at least two 10-second scans with margin, as above.
+    sleep 25
+
+    attended_failed_before="${failed}"
+    run_test_output_lacks "idle timeout spares a mission a person started" \
+        "^Status:[[:space:]]+STOPPED" \
+        "${agenc_test}" mission inspect "${attended_mission_uuid}"
+    run_test_output_lacks "idle timeout logs no stop for a person's mission" \
+        "Idle timeout: stopping mission ${attended_mission_short_id}" \
+        cat "${test_env_dirpath}/server/server.log"
+    if [ "${failed}" -ne "${attended_failed_before}" ]; then
+        print_attended_mission_logs
+    fi
+fi
+
 echo ""
 
 echo ""

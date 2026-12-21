@@ -507,6 +507,14 @@ func validateCreateMissionClaudeInputs(req CreateMissionRequest) error {
 	return nil
 }
 
+// isUnattendedRequest reports whether nobody is at the keyboard for this
+// create: a headless spawn or one fired by cron. It is the one statement of
+// the rule, shared by the stored flag (which the idle reaper reads) and the
+// wrapper's --unattended flag.
+func isUnattendedRequest(req CreateMissionRequest) bool {
+	return req.Headless || req.Source == CronMissionSource
+}
+
 // buildCreateMissionParams translates a create request into the database
 // creation params. The optional string fields are pointers on the row, so an
 // unset one must stay nil rather than become an empty string.
@@ -514,6 +522,7 @@ func buildCreateMissionParams(req CreateMissionRequest) *database.CreateMissionP
 	createParams := &database.CreateMissionParams{
 		ClaudePassthroughArgs: req.ClaudePassthroughArgs,
 		ClaudeEnv:             req.ClaudeEnv,
+		Unattended:            isUnattendedRequest(req),
 	}
 	if req.Source != "" {
 		createParams.Source = &req.Source
@@ -959,8 +968,7 @@ func (s *Server) spawnWrapper(missionRecord *database.Mission, req CreateMission
 	// Build the wrapper command for the pool window.
 	// --run-wrapper tells the resume command to run the wrapper directly
 	// in the current process rather than going through the attach flow.
-	unattended := req.Headless || req.Source == CronMissionSource
-	resumeCmd, err := s.buildWrapperResumeCmd(missionRecord.ID, req.Prompt, unattended)
+	resumeCmd, err := s.buildWrapperResumeCmd(missionRecord.ID, req.Prompt, isUnattendedRequest(req))
 	if err != nil {
 		return false, err
 	}
@@ -1838,8 +1846,10 @@ func (s *Server) handleRecordPrompt(w http.ResponseWriter, r *http.Request) erro
 // backend hands back a different pane ID, it is persisted so the mission stays
 // joined to its window.
 func (s *Server) reloadMissionInPlace(missionRecord *database.Mission, paneID string, prompt string) error {
-	// A reload has no person behind it, and whether the mission was started
-	// headless is not stored, so what decides is whether anyone can see the
+	// A reload has no person behind it. Whether the mission was started
+	// headless is stored, and drives the idle timeout, but this flag only
+	// decides how the wrapper handles a startup failure (wait for Enter vs
+	// exit), so the reload still infers it from whether anyone can see the
 	// pane: one that no user session shows is unattended. If the backend
 	// cannot say, linkedPaneSessions is empty and the pane counts as
 	// unattended too, which costs only the pause; the error still reaches

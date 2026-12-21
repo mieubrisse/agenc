@@ -34,6 +34,7 @@ func TestShouldReapMission(t *testing.T) {
 	tests := []struct {
 		name                string
 		idleDuration        time.Duration
+		isUnattended        bool
 		isAttached          bool
 		claudeState         string
 		wrapperUnresponsive bool
@@ -41,12 +42,14 @@ func TestShouldReapMission(t *testing.T) {
 	}{
 		{
 			name:         "working inside a long tool call: stale log but wrapper says busy, so spared",
+			isUnattended: true,
 			idleDuration: 2 * time.Hour,
 			claudeState:  claudeStateBusy,
 			expected:     false,
 		},
 		{
 			name:         "turn in flight behind a permission prompt: spared, because needs-attention never means finished",
+			isUnattended: true,
 			idleDuration: 2 * time.Hour,
 			claudeState:  claudeStateNeedsAttention,
 			expected:     false,
@@ -56,6 +59,7 @@ func TestShouldReapMission(t *testing.T) {
 			// a real mission ran 70 minutes before Claude Code resumed by
 			// itself. Reaping at 30 minutes would have destroyed that turn.
 			name:         "stopped on the usage quota: spared, because Claude Code may resume the turn itself",
+			isUnattended: true,
 			idleDuration: 71 * time.Minute,
 			claudeState:  claudeStateQuotaBlocked,
 			expected:     false,
@@ -64,42 +68,49 @@ func TestShouldReapMission(t *testing.T) {
 			// The quota state is a veto, not an exemption — otherwise a
 			// mission whose quota never resets leaks forever.
 			name:         "stopped on the usage quota past the hard ceiling: reaped anyway",
+			isUnattended: true,
 			idleDuration: 7 * time.Hour,
 			claudeState:  claudeStateQuotaBlocked,
 			expected:     true,
 		},
 		{
 			name:         "genuinely idle past the threshold: reaped",
+			isUnattended: true,
 			idleDuration: 31 * time.Minute,
 			claudeState:  "idle",
 			expected:     true,
 		},
 		{
 			name:         "idle but inside the threshold: spared",
+			isUnattended: true,
 			idleDuration: 29 * time.Minute,
 			claudeState:  "idle",
 			expected:     false,
 		},
 		{
 			name:         "busy past the hard ceiling: reaped anyway, because the hook-fed state can be wedged",
+			isUnattended: true,
 			idleDuration: 7 * time.Hour,
 			claudeState:  claudeStateBusy,
 			expected:     true,
 		},
 		{
 			name:         "needs-attention past the hard ceiling: reaped anyway",
+			isUnattended: true,
 			idleDuration: 7 * time.Hour,
 			claudeState:  claudeStateNeedsAttention,
 			expected:     true,
 		},
 		{
 			name:         "no wrapper state available: falls back to the log's verdict and reaps",
+			isUnattended: true,
 			idleDuration: 31 * time.Minute,
 			claudeState:  "",
 			expected:     true,
 		},
 		{
 			name:                "live wrapper too slow to answer: decision deferred to the next cycle",
+			isUnattended:        true,
 			idleDuration:        31 * time.Minute,
 			claudeState:         "",
 			wrapperUnresponsive: true,
@@ -107,6 +118,7 @@ func TestShouldReapMission(t *testing.T) {
 		},
 		{
 			name:                "unresponsive wrapper past the hard ceiling: reaped anyway",
+			isUnattended:        true,
 			idleDuration:        7 * time.Hour,
 			claudeState:         "",
 			wrapperUnresponsive: true,
@@ -114,6 +126,7 @@ func TestShouldReapMission(t *testing.T) {
 		},
 		{
 			name:         "attached mission, idle past the threshold: never reaped while a human is watching",
+			isUnattended: true,
 			idleDuration: 2 * time.Hour,
 			isAttached:   true,
 			claudeState:  "idle",
@@ -121,6 +134,7 @@ func TestShouldReapMission(t *testing.T) {
 		},
 		{
 			name:         "attached mission past the hard ceiling: still never reaped",
+			isUnattended: true,
 			idleDuration: 7 * time.Hour,
 			isAttached:   true,
 			claudeState:  "idle",
@@ -128,6 +142,7 @@ func TestShouldReapMission(t *testing.T) {
 		},
 		{
 			name:         "unrecognized state from a newer wrapper: treated like no state and reaped on the log",
+			isUnattended: true,
 			idleDuration: 31 * time.Minute,
 			claudeState:  "something_new",
 			expected:     true,
@@ -137,25 +152,41 @@ func TestShouldReapMission(t *testing.T) {
 		// otherwise slip through every row above.
 		{
 			name:         "exactly at the threshold: reaped, the threshold is not exclusive",
+			isUnattended: true,
 			idleDuration: timeout,
 			claudeState:  "idle",
 			expected:     true,
 		},
 		{
 			name:         "one nanosecond under the threshold: spared",
+			isUnattended: true,
 			idleDuration: timeout - 1,
 			claudeState:  "idle",
 			expected:     false,
 		},
 		{
 			name:         "exactly at the ceiling while busy: reaped, the ceiling is not exclusive",
+			isUnattended: true,
 			idleDuration: ceiling,
 			claudeState:  claudeStateBusy,
 			expected:     true,
 		},
 		{
 			name:         "one nanosecond under the ceiling while busy: still spared",
+			isUnattended: true,
 			idleDuration: ceiling - 1,
+			claudeState:  claudeStateBusy,
+			expected:     false,
+		},
+		{
+			name:         "attended and idle past the timeout: spared, a person started it and keeping it is their call",
+			idleDuration: 2 * time.Hour,
+			claudeState:  "idle",
+			expected:     false,
+		},
+		{
+			name:         "attended and past the ceiling: spared, the ceiling bounds wedged unattended missions only",
+			idleDuration: ceiling + time.Hour,
 			claudeState:  claudeStateBusy,
 			expected:     false,
 		},
@@ -167,6 +198,7 @@ func TestShouldReapMission(t *testing.T) {
 				test.idleDuration,
 				timeout,
 				ceiling,
+				test.isUnattended,
 				test.isAttached,
 				test.claudeState,
 				test.wrapperUnresponsive,
@@ -297,7 +329,7 @@ func backdateConversationLog(t *testing.T, s *Server, missionID string, age time
 func TestRunIdleTimeoutCycle_SparesWorkingMission(t *testing.T) {
 	s := newIdleTimeoutTestServer(t)
 
-	m, err := s.db.CreateMission("github.com/owner/repo", nil)
+	m, err := s.db.CreateMission("github.com/owner/repo", &database.CreateMissionParams{Unattended: true})
 	if err != nil {
 		t.Fatalf("failed to create mission: %v", err)
 	}
@@ -319,7 +351,7 @@ func TestRunIdleTimeoutCycle_SparesWorkingMission(t *testing.T) {
 func TestRunIdleTimeoutCycle_ReapsIdleMission(t *testing.T) {
 	s := newIdleTimeoutTestServer(t)
 
-	m, err := s.db.CreateMission("github.com/owner/repo", nil)
+	m, err := s.db.CreateMission("github.com/owner/repo", &database.CreateMissionParams{Unattended: true})
 	if err != nil {
 		t.Fatalf("failed to create mission: %v", err)
 	}
@@ -332,5 +364,43 @@ func TestRunIdleTimeoutCycle_ReapsIdleMission(t *testing.T) {
 	case <-exited:
 	case <-time.After(5 * time.Second):
 		t.Error("did not reap a mission whose wrapper reported idle past the threshold")
+	}
+}
+
+// TestRunIdleTimeoutCycle_SparesAttendedMission is the cycle-level guard for
+// the rule that only unattended missions are idle-stopped. The setup matches
+// ReapsIdleMission except for who started the mission, so the pair fails if
+// the cycle stops consulting the recorded flag.
+func TestRunIdleTimeoutCycle_SparesAttendedMission(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		unattended bool
+		wantReaped bool
+	}{
+		{"attended", false, false},
+		{"unattended", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newIdleTimeoutTestServer(t)
+			m, err := s.db.CreateMission("github.com/owner/repo", &database.CreateMissionParams{Unattended: tc.unattended})
+			if err != nil {
+				t.Fatalf("failed to create mission: %v", err)
+			}
+			exited := startFakeWrapper(t, s, m.ID, "idle")
+			backdateConversationLog(t, s, m.ID, 40*time.Minute)
+
+			s.runIdleTimeoutCycle()
+
+			select {
+			case <-exited:
+				if !tc.wantReaped {
+					t.Error("reaped a mission a person started")
+				}
+			case <-time.After(5 * time.Second):
+				if tc.wantReaped {
+					t.Error("did not reap an idle unattended mission")
+				}
+			}
+		})
 	}
 }

@@ -45,6 +45,12 @@ type Mission struct {
 	// than an array because a process environment holds one value per name.
 	ClaudeEnv map[string]string
 
+	// Unattended records whether nobody is expected to be at this mission's
+	// terminal: true for cron and headless missions, false for one a person
+	// started. Nil for rows created before the column existed; use
+	// IsUnattended, which falls back to Source for those.
+	Unattended *bool
+
 	TmuxPane    *string
 	PromptCount int
 	CreatedAt   time.Time
@@ -92,6 +98,9 @@ type CreateMissionParams struct {
 	ClaudePassthroughArgs []string
 
 	ClaudeEnv map[string]string
+
+	// Unattended is stored as the mission's unattended flag. See Mission.Unattended.
+	Unattended bool
 }
 
 // ListMissionsParams holds optional parameters for filtering missions.
@@ -112,6 +121,7 @@ func (db *DB) CreateMission(gitRepo string, params *CreateMissionParams) (*Missi
 	var configCommit, source, sourceID, sourceMetadata *string
 	var claudePassthroughArgs []string
 	var claudeEnv map[string]string
+	var unattended bool
 	if params != nil {
 		configCommit = params.ConfigCommit
 		source = params.Source
@@ -119,6 +129,7 @@ func (db *DB) CreateMission(gitRepo string, params *CreateMissionParams) (*Missi
 		sourceMetadata = params.SourceMetadata
 		claudePassthroughArgs = params.ClaudePassthroughArgs
 		claudeEnv = params.ClaudeEnv
+		unattended = params.Unattended
 	}
 
 	claudePassthroughArgsJSON, err := marshalClaudePassthroughArgs(claudePassthroughArgs)
@@ -132,8 +143,8 @@ func (db *DB) CreateMission(gitRepo string, params *CreateMissionParams) (*Missi
 	}
 
 	_, err = db.conn.Exec(
-		"INSERT INTO missions (id, short_id, git_repo, status, config_commit, source, source_id, source_metadata, claude_passthrough_args, claude_env, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?)",
-		id, shortID, gitRepo, configCommit, source, sourceID, sourceMetadata, claudePassthroughArgsJSON, claudeEnvJSON, now, now,
+		"INSERT INTO missions (id, short_id, git_repo, status, config_commit, source, source_id, source_metadata, claude_passthrough_args, claude_env, unattended, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+		id, shortID, gitRepo, configCommit, source, sourceID, sourceMetadata, claudePassthroughArgsJSON, claudeEnvJSON, unattended, now, now,
 	)
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "failed to insert mission")
@@ -151,6 +162,7 @@ func (db *DB) CreateMission(gitRepo string, params *CreateMissionParams) (*Missi
 
 		ClaudePassthroughArgs: claudePassthroughArgs,
 		ClaudeEnv:             claudeEnv,
+		Unattended:            &unattended,
 
 		CreatedAt: time.Now().UTC(),
 		UpdatedAt: time.Now().UTC(),
@@ -523,4 +535,25 @@ func unmarshalClaudePassthroughArgs(stored sql.NullString) ([]string, error) {
 		return nil, stacktrace.Propagate(err, "failed to parse stored Claude passthrough args '%v'", stored.String)
 	}
 	return claudePassthroughArgs, nil
+}
+
+// IsUnattended reports whether nobody is expected to be at this mission's
+// terminal. It returns the stored flag when there is one; a row created before
+// the unattended column existed has none, and falls back to its source, where
+// only a cron mission counts as unattended.
+func (m *Mission) IsUnattended() bool {
+	if m.Unattended != nil {
+		return *m.Unattended
+	}
+	// "cron" must match server.CronMissionSource; this package cannot import
+	// server, so the value is repeated here.
+	return m.Source != nil && *m.Source == "cron"
+}
+
+// nullBoolToPtr maps a nullable boolean column to a pointer, nil for NULL.
+func nullBoolToPtr(v sql.NullBool) *bool {
+	if !v.Valid {
+		return nil
+	}
+	return &v.Bool
 }

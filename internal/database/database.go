@@ -50,6 +50,7 @@ func getMigrationSteps() []migrationStep {
 		{migrateAddClaudePassthroughArgs, "add claude_passthrough_args column"},
 		{migrateFoldClaudeArgsIntoPassthroughArgs, "fold claude_args into claude_passthrough_args and drop claude_args"},
 		{migrateAddClaudeEnv, "add claude_env column"},
+		{migrateAddUnattended, "add unattended column"},
 		{migrateCreateCronMonitorStateTable, "create cron_monitor_state table"},
 	}
 }

@@ -59,4 +59,4 @@ flowchart TB
     Y -->|"Detach Mission"| P
 ```
 
-A mission left in the pool runs until you stop it, or until the idle timeout stops it once Claude has been idle for 30 minutes.
+A mission you started yourself runs until you stop, archive or remove it. Only unattended missions (started with `--headless`, or by a cron job) are stopped by the idle timeout, after Claude has been idle for 30 minutes.

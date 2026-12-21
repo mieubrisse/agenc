@@ -24,7 +24,7 @@ Stopping a mission ends its wrapper and Claude but keeps its folder, and archivi
 stateDiagram-v2
     direction TB
     [*] --> Live : mission new
-    Live --> STOPPED : stop, idle timeout<br/>(detached only)<br/>or Claude exits
+    Live --> STOPPED : stop, idle timeout<br/>(headless or cron only)<br/>or Claude exits
     STOPPED --> Live : attach
     Live --> ARCHIVED : archive
     STOPPED --> ARCHIVED : archive
@@ -116,7 +116,7 @@ The **server** is a background process that keeps everything running. Its backgr
 - **Config auto-commit** (every 10 minutes): if `$AGENC_DIRPATH/config/` is a Git repository, commits and pushes your changes so your configuration stays versioned
 - **Config watcher** (on change): applies changes to `config.yml` without a server restart
 - **Keybindings writer** (every 5 minutes): regenerates the tmux keybindings to pick up palette command changes. Under `terminalBackend: rex`, `agenc rex inject` installs the same keys into Rex
-- **Idle timeout**: stops missions that are detached and have been idle for longer than the timeout
+- **Idle timeout**: stops unattended missions (started with `--headless`, or by a cron job) that have been idle for 30 minutes. A mission you started yourself is never stopped by it
 - **Writeable-copy sync**: keeps each writeable copy committed and pushed
 
 The [system architecture](system-architecture.md) lists every loop. The server starts automatically when you run most `agenc` commands.

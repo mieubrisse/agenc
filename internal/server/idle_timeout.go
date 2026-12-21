@@ -84,7 +84,8 @@ func idleTimeoutCheckIntervalForEnvironment() time.Duration {
 }
 
 // runIdleTimeoutLoop periodically scans running missions and stops wrappers
-// that have been idle longer than the timeout threshold. The wrapper is
+// of unattended missions that have been idle longer than the timeout threshold.
+// Missions a person started are never stopped. The wrapper is
 // automatically re-spawned on the next attach (lazy start).
 func (s *Server) runIdleTimeoutLoop(ctx context.Context) {
 	checkInterval := idleTimeoutCheckIntervalForEnvironment()
@@ -110,8 +111,8 @@ func (s *Server) runIdleTimeoutLoop(ctx context.Context) {
 	}
 }
 
-// runIdleTimeoutCycle checks all running missions and stops any that have been
-// idle beyond the timeout threshold.
+// runIdleTimeoutCycle checks all running missions and stops any unattended one
+// that has been idle beyond the timeout threshold.
 func (s *Server) runIdleTimeoutCycle() {
 	missions, err := s.db.ListMissions(database.ListMissionsParams{IncludeArchived: false})
 	if err != nil {
@@ -132,16 +133,16 @@ func (s *Server) runIdleTimeoutCycle() {
 		idleDuration := s.missionIdleDuration(m, now)
 		isAttached := m.TmuxPane != nil && linkedPaneIDs[*m.TmuxPane]
 
-		// Both of these are re-checked inside shouldReapMission, which owns the
+		// These are re-checked inside shouldReapMission, which owns the
 		// policy. They are repeated here only to skip the wrapper round-trip
-		// below for the overwhelming majority of missions, which are either
-		// attached or nowhere near the threshold.
-		if isAttached || idleDuration < defaultIdleTimeout {
+		// below for the overwhelming majority of missions, which a person
+		// started, are attached, or are nowhere near the threshold.
+		if !m.IsUnattended() || isAttached || idleDuration < defaultIdleTimeout {
 			continue
 		}
 
 		claudeState, wrapperUnresponsive := s.probeWrapperClaudeState(m.ID)
-		if !shouldReapMission(idleDuration, defaultIdleTimeout, idleTimeoutHardCeiling, isAttached, claudeState, wrapperUnresponsive) {
+		if !shouldReapMission(idleDuration, defaultIdleTimeout, idleTimeoutHardCeiling, m.IsUnattended(), isAttached, claudeState, wrapperUnresponsive) {
 			// Deliberately not logged: a spared mission is re-examined every
 			// check interval, and logging each pass floods the server log.
 			continue
@@ -182,14 +183,24 @@ func (s *Server) runIdleTimeoutCycle() {
 // for: it is what the mission's wrapper reports, or "" when no state could be
 // read at all. wrapperUnresponsive means a live wrapper failed to answer in
 // time, the one case where the decision is deferred rather than made.
+//
+// isUnattended is whether the mission was started with nobody at the keyboard
+// (headless, or from cron). A mission a person started is theirs to keep or
+// stop, so it is never reaped, whatever its state or age.
 func shouldReapMission(
 	idleDuration time.Duration,
 	timeout time.Duration,
 	ceiling time.Duration,
+	isUnattended bool,
 	isAttached bool,
 	claudeState string,
 	wrapperUnresponsive bool,
 ) bool {
+	// A person started this mission, so whether to keep it is their choice.
+	// The idle timeout exists to reclaim missions nobody is watching.
+	if !isUnattended {
+		return false
+	}
 	// A human is looking at this mission. Never reap it, whatever it reports.
 	if isAttached {
 		return false

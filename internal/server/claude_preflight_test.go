@@ -257,3 +257,53 @@ func TestAttachLazyStartIsAttended(t *testing.T) {
 		t.Errorf("attach marked unattended: %q", fake.Commands[*after.TmuxPane])
 	}
 }
+
+// Creation records whether a person started the mission, because the idle
+// reaper spares attended missions. Both creation paths must record it.
+func TestCreateMissionRecordsUnattended(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"headless", `{"headless":true}`, true},
+		{"cron", `{"source":"cron","source_id":"c1"}`, true},
+		{"interactive", `{}`, false},
+		{"clone without headless", `{"clone_from":"SOURCE"}`, false},
+		{"headless clone", `{"clone_from":"SOURCE","headless":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newIdleTimeoutTestServer(t)
+			srv.terminal = terminal.NewFake()
+			source, err := srv.db.CreateMission("", nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.MkdirAll(config.GetMissionAgentDirpath(srv.agencDirpath, source.ID), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			body := strings.ReplaceAll(tc.body, "SOURCE", source.ID)
+			req := httptest.NewRequest("POST", "/missions", strings.NewReader(body))
+			if err := srv.handleCreateMission(httptest.NewRecorder(), req); err != nil {
+				t.Fatalf("create failed: %v", err)
+			}
+			missions, err := srv.db.ListMissions(database.ListMissionsParams{IncludeArchived: true})
+			if err != nil {
+				t.Fatal(err)
+			}
+			checked := 0
+			for _, m := range missions {
+				if m.ID == source.ID {
+					continue
+				}
+				checked++
+				if m.Unattended == nil || *m.Unattended != tc.want {
+					t.Errorf("stored Unattended = %v, want %v", m.Unattended, tc.want)
+				}
+			}
+			if checked != 1 {
+				t.Fatalf("expected exactly one new mission, found %d", checked)
+			}
+		})
+	}
+}

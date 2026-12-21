@@ -158,13 +158,14 @@ The server runs thirteen concurrent background goroutines, plus a fourteenth in 
 **7. Idle timeout loop** (`internal/server/idle_timeout.go`)
 - Runs every 2 minutes, or every 10 seconds under `AGENC_TEST_ENV` so an E2E test can observe a decision without waiting minutes (`idleTimeoutCheckIntervalForEnvironment`). Only the scan interval changes in the test environment; the idle threshold does not
 - Scans all non-archived missions for running wrappers
+- Only unattended missions are ever stopped. `missions.unattended` is recorded at creation from the create request (headless, or source `cron`, via `isUnattendedRequest` in `internal/server/missions.go`, the same rule that passes `--unattended` to the wrapper), and a mission a person started stays running until they stop it, whatever its state or age. Rows from before the column existed are judged by their source (`Mission.IsUnattended`), so old cron missions stay reapable
 - Uses the active JSONL conversation log's modification time to determine idle duration, falling back to `created_at`
 - Stops wrappers idle past a fixed 30-minute threshold and destroys their pool windows. The threshold is a constant, not a config key
 - Spares a mission reporting `quota_blocked`, which means its turn stopped on the account's usage quota rather than finishing. Claude Code can resume such a turn by itself when the window resets, so it is pending work rather than idleness; the hard ceiling below still bounds it
 - Missions attached to a tmux session outside the pool are never stopped
 - The conversation log is only appended at turn and tool-call boundaries, so its mtime cannot distinguish a finished mission from one sitting inside a single long tool call. Before stopping a mission the loop therefore asks its wrapper what Claude is doing, over the wrapper's status socket, and spares anything reporting `busy`, `needs_attention` or `quota_blocked` — none of which mean the turn is finished. A wrapper that is alive but too slow to answer defers the decision to the next cycle; one that cannot be reached at all leaves the mission judged on its log alone
 - That wrapper state is hook-fed and can be wrong in the sparing direction — a hook that never fires or never arrives leaves the wrapper at `busy` indefinitely — so a 6-hour hard ceiling (`idleTimeoutHardCeiling`) stops a mission regardless of what it reports. The dominant cause, API-error turns firing no `Stop`, is fixed by the `StopFailure` hook above; the ceiling remains for what is left, including ESC-interrupted turns and undelivered hooks. Attachment still wins over the ceiling. The accepted cost: a wedged mission, or one parked unattended at a permission prompt nobody will answer, now holds its Claude process and pool window for 6 hours rather than 30 minutes
-- `shouldReapMission` holds the whole policy as a pure function. The loop body duplicates two of its cheap checks (attachment, and the threshold) as a fast path, so that the wrapper round-trip is only paid for missions that are actually reap candidates
+- `shouldReapMission` holds the whole policy as a pure function. The loop body duplicates three of its cheap checks (unattended, attachment, and the threshold) as a fast path, so that the wrapper round-trip is only paid for missions that are actually reap candidates
 - Wrappers are automatically re-spawned on the next attach (lazy start)
 
 **8. Repo update worker** (`internal/server/repo_update_worker.go`)
@@ -901,6 +902,7 @@ Database Schema
 | `session_name_updated_at` | TEXT | When `session_name` was last updated (nullable) |
 | `cron_id` | TEXT | UUID of the cron that spawned this mission (nullable) |
 | `cron_name` | TEXT | Name of the cron job (nullable, used for orphan tracking) |
+| `unattended` | INTEGER | Whether nobody is expected to be at the mission's terminal: 1 for cron and headless missions, 0 for one a person started (nullable; rows predating the column are NULL and are classified by `source`) |
 | `tmux_pane` | TEXT | Tmux pane ID where the mission wrapper is running (nullable, cleared on exit) |
 | `prompt_count` | INTEGER | Total number of user prompt submissions, incremented by `UserPromptSubmit` hook |
 | `last_summary_prompt_count` | INTEGER | Value of `prompt_count` when the AI summary was last generated. The server re-summarizes when `prompt_count - last_summary_prompt_count >= 10` |
