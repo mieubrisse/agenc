@@ -46,6 +46,18 @@ The mission's own Claude pane is labelled `Mission Claude <id>`, so on a phone y
 
 `agenc rex uninject` removes the keybindings again. The [configuration reference](configuration.md) covers the setting in full.
 
+Using AgenC from another Mac
+----------------------------
+
+Rex for Mac runs every keybinding from its own Mac's Rex config, even when the tab belongs to a Rex server on another machine. So when you reach the Mac that runs AgenC from a second Mac, the keys only work after you install them on the second Mac as well:
+
+```sh
+agenc config set terminalBackend rex   # on the second Mac
+agenc rex inject                       # on the second Mac
+```
+
+When a key is pressed in a tab whose session lives on another Rex server, AgenC runs `agenc rex palette` or `agenc rex dispatch` on that server rather than locally, so the command palette and every palette command act on the missions there. Those keys open AgenC's fzf pickers in place of the native ones. This assumes `agenc` is installed at the same path on both Macs, as Homebrew does.
+
 Where a mission's tab lives
 ---------------------------
 

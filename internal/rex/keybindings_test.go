@@ -345,11 +345,14 @@ func TestGeneratedLuaHasNoRuntimeInterpolation(t *testing.T) {
 	}
 
 	// ctx. appears only inside the argv helper's caller table constructor,
-	// and in switch_to's nil test of ctx.client_id, which reads a value but
-	// never places it in an argument or in code.
+	// in switch_to's nil test of ctx.client_id, in on_remote's read of
+	// ctx.server (compared, never placed in an argument or in code), and as
+	// the session_id table value run_remote hands to session.new_block.
 	allowedCtxLines := map[string]bool{}
 	allowedCtxLines[`local caller = {{"--block", ctx.block_id}, {"--session", ctx.session_id}}`] = true
 	allowedCtxLines[`if ctx.client_id == nil then`] = true
+	allowedCtxLines[`local server = ctx.server`] = true
+	allowedCtxLines[`local r, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})`] = true
 	ctxLines := 0
 	for _, line := range strings.Split(code, "\n") {
 		if !strings.Contains(line, "ctx.") {
@@ -360,8 +363,8 @@ func TestGeneratedLuaHasNoRuntimeInterpolation(t *testing.T) {
 			t.Errorf("ctx. used outside the argv table constructor and the client_id test: %q", line)
 		}
 	}
-	if ctxLines != 2 {
-		t.Errorf("found %d lines with ctx., want 2", ctxLines)
+	if ctxLines != 4 {
+		t.Errorf("found %d lines with ctx., want 4", ctxLines)
 	}
 
 	// Every top-level statement is a local, a function, rex.action or rex.bind.
@@ -723,5 +726,45 @@ func TestGeneratedLuaRoutesAttachMissionNatively(t *testing.T) {
 		if !strings.Contains(code, want) {
 			t.Errorf("generated Lua lacks %q", want)
 		}
+	}
+}
+
+// TestGeneratedLuaRunsRemoteSessionsOnTheirHost: Rex for Mac runs every action
+// from its own server's configuration, even for a session on a remote host, so
+// rex.exec would start agenc on the wrong machine. Both actions must check for
+// a remote session first and hand it to run_remote, which starts agenc in a
+// block on the session's own host.
+func TestGeneratedLuaRunsRemoteSessionsOnTheirHost(t *testing.T) {
+	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
+	for _, piece := range []string{
+		"local function on_remote(ctx)",
+		"for _, label in ipairs(rex.servers()) do",
+		"local function run_remote(ctx, a)",
+		`rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})`,
+	} {
+		if !strings.Contains(code, piece) {
+			t.Errorf("generated Lua lacks %q", piece)
+		}
+	}
+	for _, action := range []string{`name = "agenc_palette"`, `name = "agenc_run"`} {
+		start := strings.Index(code, action)
+		if start < 0 {
+			t.Fatalf("generated Lua has no %s", action)
+		}
+		body := code[start:]
+		if end := strings.Index(body[1:], "rex.action{"); end >= 0 {
+			body = body[:end+1]
+		}
+		remote := strings.Index(body, "if on_remote(ctx) then")
+		local := strings.Index(body, "palette(ctx)")
+		if remote < 0 || local < 0 || remote > local {
+			t.Errorf("%s does not check on_remote before running locally: remote=%d local=%d", action, remote, local)
+		}
+	}
+	if !strings.Contains(code, `run_remote(ctx, argv(ctx, "palette"))`) {
+		t.Error("remote palette does not run agenc rex palette")
+	}
+	if !strings.Contains(code, `run_remote(ctx, argv(ctx, "dispatch", {command}))`) {
+		t.Error("remote command does not run agenc rex dispatch")
 	}
 }

@@ -302,10 +302,46 @@ local function palette(ctx)
   dispatch(ctx, choice)
 end
 
+-- on_remote reports whether the action's session lives on another Rex server.
+-- Rex for Mac runs every action from its own server's configuration, even for
+-- a session on a remote host, so rex.exec there would start agenc on this
+-- machine, which does not hold that session's missions. ctx.server names the
+-- session's server, and rex.servers lists the other servers this one connects
+-- to; the value is only compared, never placed in an argument.
+local function on_remote(ctx)
+  local server = ctx.server
+  if server == nil then
+    return false
+  end
+  for _, label in ipairs(rex.servers()) do
+    if label == server then
+      return true
+    end
+  end
+  return false
+end
+
+-- run_remote starts argv on the session's own host, in a terminal block that
+-- is never placed in a window and closes when agenc exits. API calls from an
+-- action go to the server that owns its session, so the block runs where the
+-- missions are. Nothing reads its output, so it suits only the commands that
+-- show their own layer or need no answer: agenc rex palette and agenc rex
+-- dispatch. It assumes agenc and PATH sit at the same places on both hosts.
+local function run_remote(ctx, a)
+  local r, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})
+  if r == nil then
+    error(trimmed(err), 0)
+  end
+end
+
 rex.action{
   name = "agenc_palette",
   title = "AgenC: Command Palette",
   run = function(ctx, args)
+    if on_remote(ctx) then
+      run_remote(ctx, argv(ctx, "palette"))
+      return
+    end
     palette(ctx)
   end,
 }
@@ -316,6 +352,14 @@ rex.action{
   args = {command = "string?"},
   run = function(ctx, args)
     local command = args and args.command
+    if on_remote(ctx) then
+      if command == nil or command == "" then
+        run_remote(ctx, argv(ctx, "palette"))
+        return
+      end
+      run_remote(ctx, argv(ctx, "dispatch", {command}))
+      return
+    end
     if command == nil or command == "" then
       palette(ctx)
       return
