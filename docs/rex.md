@@ -56,7 +56,7 @@ agenc config set terminalBackend rex   # on the second Mac
 agenc rex inject                       # on the second Mac
 ```
 
-When a key is pressed in a tab whose session lives on another Rex server, AgenC runs `agenc rex palette` or `agenc rex dispatch` on that server rather than locally, so the command palette and every palette command act on the missions there. Those keys open AgenC's fzf pickers in place of the native ones. This assumes `agenc` is installed at the same path on both Macs, as Homebrew does.
+When a key is pressed in a tab whose session lives on another Rex server, AgenC runs `agenc rex palette` or `agenc rex dispatch` on that server rather than locally, so the command palette and every palette command act on the missions there. Those keys open AgenC's fzf pickers in place of the native ones. This assumes `agenc` is installed at the same path on both Macs, as Homebrew does. If a key fails from the second Mac, for example Detach Mission pressed in a tab with no mission, its error is not shown there.
 
 Where a mission's tab lives
 ---------------------------

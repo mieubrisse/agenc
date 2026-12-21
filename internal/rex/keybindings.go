@@ -490,11 +490,13 @@ local function on_remote(ctx)
 end
 
 -- run_remote starts argv on the session's own host, in a terminal block that
--- is never placed in a window and closes when agenc exits. API calls from an
--- action go to the server that owns its session, so the block runs where the
--- missions are. Nothing reads its output, so it suits only the commands that
--- show their own layer or need no answer: agenc rex palette and agenc rex
--- dispatch. It assumes agenc and PATH sit at the same places on both hosts.
+-- is never placed in a window and closes when agenc exits successfully. API
+-- calls from an action go to the server that owns its session, so the block
+-- runs where the missions are. Nothing reads its output, so it suits only the
+-- commands that show their own layer or need no answer: agenc rex palette and
+-- agenc rex dispatch. A failure is not shown, and one that fails quickly
+-- leaves its block open, because Rex keeps a terminal whose program fails
+-- quickly. It assumes agenc and PATH sit at the same places on both hosts.
 local function run_remote(ctx, a)
   local r, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})
   if r == nil then
