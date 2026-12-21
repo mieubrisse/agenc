@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.0.1](https://github.com/swade1987/agenc/compare/v1.0.0...v1.0.1) (2026-12-21)
+
+
+### Bug Fixes
+
+* **rex:** run AgenC keys from a second Mac on the session's own host ([#128](https://github.com/swade1987/agenc/issues/128)) ([8bb87f5](https://github.com/swade1987/agenc/commit/8bb87f5f50b0753cb41b176f6457d11ef191928f))
+* **server:** never idle-stop a mission a person started ([#125](https://github.com/swade1987/agenc/issues/125)) ([32093bc](https://github.com/swade1987/agenc/commit/32093bcc16cdde728fa350210654d0304cde3d46))
+
 ## [1.0.0](https://github.com/swade1987/agenc/compare/v0.19.1...v1.0.0) (2026-12-18)
 
 
