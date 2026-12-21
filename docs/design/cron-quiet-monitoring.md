@@ -270,3 +270,35 @@ Provenance
   job running an unreviewed binary that repaired system state unattended — is
   deliberately not reproduced.
 - Kevin's framing, via coordinator mission `5da13a09`, 2026-09-07.
+
+Missed firings: a second, narrower check
+----------------------------------------
+
+The quiet check above waits for two of a cron's own cycles on purpose, and for
+a monthly cron that is two months. In December 2026 a monthly cron
+(`7 9 1 * *`) skipped its 1 December firing, and had skipped 1 August while the
+server was down, and nothing said so either time: one missed firing is inside
+the quiet tolerance by design.
+
+So the health loop also judges every scheduled firing on its own. Once a fire
+time is 30 minutes past and no scheduled launch at or after it is on record, it
+posts one `cron.missed` notification naming the cron and the missed time. This
+is a different question from "has this cron gone quiet", and it deliberately
+does report a firing missed because the machine or the server was off: that is
+exactly the case it exists for, and it is told apart from a dead cron by its
+own notification kind and wording. Three things keep it to one note per missed
+firing and free of false alarms:
+
+- **A checkpoint per cron** (`missed_fire_checked_through`) records the latest
+  fire time already judged, so each fire time is judged once, across cycles and
+  restarts. It starts at the moment the loop first watches a cron, so fires from
+  before the loop kept its own launch record are never judged.
+- **Its own launch record** (`last_launch_at`), copied from the missions it sees
+  each cycle, because the nightly mission prune deletes the missions that prove
+  a launch. Hand-triggered runs do not count, for the reason given above.
+- **A settle window after wake.** A gap of more than five minutes between cycles
+  means the machine slept; judgments wait out the startup delay so launchd's
+  replayed fires can land first.
+
+A cron already reported quiet is left to that note, so a dead cron does not earn
+one notification per firing on top of it.

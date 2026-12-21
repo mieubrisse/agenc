@@ -700,6 +700,54 @@ func migrateCreateCronMonitorStateTable(conn *sql.DB) error {
 	return nil
 }
 
+// migrateAddCronMissedFireColumns idempotently adds the two columns the cron
+// health loop needs to notice a single scheduled firing that never launched:
+//
+//   - last_launch_at is the loop's own record of the most recent scheduled
+//     launch it has seen. Missions are not a durable record of that, because
+//     the nightly mission prune deletes them, so a launch is copied here the
+//     first cycle it is visible.
+//   - missed_fire_checked_through is the latest scheduled fire time the loop
+//     has already judged. Every fire is judged once, which is what keeps one
+//     missed firing to one notification. NULL means the loop has not started
+//     watching this cron's firings yet; it is set to the current time on the
+//     first cycle, so fires from before this column existed are never judged
+//     against a launch record that was never kept.
+func migrateAddCronMissedFireColumns(conn *sql.DB) error {
+	rows, err := conn.Query("PRAGMA table_info(cron_monitor_state)")
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to read cron_monitor_state table info")
+	}
+	columns := make(map[string]bool)
+	for rows.Next() {
+		var cid int
+		var name, colType string
+		var notNull int
+		var dfltValue sql.NullString
+		var pk int
+		if err := rows.Scan(&cid, &name, &colType, &notNull, &dfltValue, &pk); err != nil {
+			rows.Close()
+			return stacktrace.Propagate(err, "failed to scan cron_monitor_state table_info row")
+		}
+		columns[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return stacktrace.Propagate(err, "error iterating cron_monitor_state table_info rows")
+	}
+	rows.Close()
+
+	for _, column := range []string{"last_launch_at", "missed_fire_checked_through"} {
+		if columns[column] {
+			continue
+		}
+		if _, err := conn.Exec("ALTER TABLE cron_monitor_state ADD COLUMN " + column + " TEXT"); err != nil {
+			return stacktrace.Propagate(err, "failed to add column '%v' to cron_monitor_state", column)
+		}
+	}
+	return nil
+}
+
 // migrateAddClaudePassthroughArgs idempotently adds the
 // claude_passthrough_args column, which holds a JSON array of the verbatim
 // Claude CLI argv a caller passed to `agenc mission new` after the `--`

@@ -11,14 +11,21 @@ import (
 //
 // It holds only what cannot be re-derived: when the server first saw the cron
 // (the reference point that keeps a cron created this afternoon from reading as
-// overdue since this morning), and whether the user has already been told this
-// cron is quiet (so a cron broken for a month produces one note, not thirty).
-// Everything else the monitor needs is recomputed each cycle from the config
-// and the missions table.
+// overdue since this morning), whether the user has already been told this
+// cron is quiet (so a cron broken for a month produces one note, not thirty),
+// the most recent scheduled launch the monitor has seen (because the missions
+// that prove a launch are pruned), and the latest scheduled fire time already
+// judged for a missed firing (so each missed firing is mentioned once).
 type CronMonitorState struct {
 	CronID          string
 	FirstSeenAt     time.Time
 	QuietNotifiedAt *time.Time
+	// LastLaunchAt is the most recent scheduled launch the monitor has
+	// observed. Nil until one has been seen.
+	LastLaunchAt *time.Time
+	// MissedFireCheckedThrough is the latest scheduled fire time already
+	// judged. Nil until the monitor starts watching this cron's firings.
+	MissedFireCheckedThrough *time.Time
 }
 
 // RecordCronFirstSeen stores when the server first observed a cron, leaving any
@@ -38,7 +45,7 @@ func (db *DB) RecordCronFirstSeen(cronID string, firstSeenAt time.Time) error {
 // ListCronMonitorStates returns the monitor's stored state for every cron it
 // has seen.
 func (db *DB) ListCronMonitorStates() ([]*CronMonitorState, error) {
-	rows, err := db.conn.Query("SELECT cron_id, first_seen_at, quiet_notified_at FROM cron_monitor_state")
+	rows, err := db.conn.Query("SELECT cron_id, first_seen_at, quiet_notified_at, last_launch_at, missed_fire_checked_through FROM cron_monitor_state")
 	if err != nil {
 		return nil, stacktrace.Propagate(err, "failed to list cron monitor state")
 	}
@@ -48,8 +55,8 @@ func (db *DB) ListCronMonitorStates() ([]*CronMonitorState, error) {
 	for rows.Next() {
 		var state CronMonitorState
 		var firstSeenAt string
-		var quietNotifiedAt sql.NullString
-		if err := rows.Scan(&state.CronID, &firstSeenAt, &quietNotifiedAt); err != nil {
+		var quietNotifiedAt, lastLaunchAt, missedFireCheckedThrough sql.NullString
+		if err := rows.Scan(&state.CronID, &firstSeenAt, &quietNotifiedAt, &lastLaunchAt, &missedFireCheckedThrough); err != nil {
 			return nil, stacktrace.Propagate(err, "failed to scan cron monitor state row")
 		}
 
@@ -59,12 +66,14 @@ func (db *DB) ListCronMonitorStates() ([]*CronMonitorState, error) {
 		}
 		state.FirstSeenAt = parsedFirstSeenAt
 
-		if quietNotifiedAt.Valid {
-			parsedQuietNotifiedAt, err := time.Parse(time.RFC3339, quietNotifiedAt.String)
-			if err != nil {
-				return nil, stacktrace.Propagate(err, "failed to parse quiet-notified timestamp for cron '%v'", state.CronID)
-			}
-			state.QuietNotifiedAt = &parsedQuietNotifiedAt
+		if state.QuietNotifiedAt, err = parseOptionalTimestamp(quietNotifiedAt); err != nil {
+			return nil, stacktrace.Propagate(err, "failed to parse quiet-notified timestamp for cron '%v'", state.CronID)
+		}
+		if state.LastLaunchAt, err = parseOptionalTimestamp(lastLaunchAt); err != nil {
+			return nil, stacktrace.Propagate(err, "failed to parse last-launch timestamp for cron '%v'", state.CronID)
+		}
+		if state.MissedFireCheckedThrough, err = parseOptionalTimestamp(missedFireCheckedThrough); err != nil {
+			return nil, stacktrace.Propagate(err, "failed to parse missed-fire checkpoint for cron '%v'", state.CronID)
 		}
 
 		states = append(states, &state)
@@ -94,6 +103,44 @@ func (db *DB) SetCronQuietNotifiedAt(cronID string, notifiedAt *time.Time) error
 		return stacktrace.Propagate(err, "failed to update quiet-notified time for cron '%v'", cronID)
 	}
 	return nil
+}
+
+// SetCronLastLaunchAt records the most recent scheduled launch the monitor has
+// seen for a cron. The caller only ever moves it forward.
+func (db *DB) SetCronLastLaunchAt(cronID string, launchedAt time.Time) error {
+	_, err := db.conn.Exec(
+		"UPDATE cron_monitor_state SET last_launch_at = ? WHERE cron_id = ?",
+		launchedAt.UTC().Format(time.RFC3339), cronID,
+	)
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to update last-launch time for cron '%v'", cronID)
+	}
+	return nil
+}
+
+// SetCronMissedFireCheckedThrough records the latest scheduled fire time the
+// monitor has judged for this cron, whether it launched or was reported missed.
+func (db *DB) SetCronMissedFireCheckedThrough(cronID string, checkedThrough time.Time) error {
+	_, err := db.conn.Exec(
+		"UPDATE cron_monitor_state SET missed_fire_checked_through = ? WHERE cron_id = ?",
+		checkedThrough.UTC().Format(time.RFC3339), cronID,
+	)
+	if err != nil {
+		return stacktrace.Propagate(err, "failed to update missed-fire checkpoint for cron '%v'", cronID)
+	}
+	return nil
+}
+
+// parseOptionalTimestamp parses a nullable RFC3339 column.
+func parseOptionalTimestamp(value sql.NullString) (*time.Time, error) {
+	if !value.Valid {
+		return nil, nil
+	}
+	parsed, err := time.Parse(time.RFC3339, value.String)
+	if err != nil {
+		return nil, err
+	}
+	return &parsed, nil
 }
 
 // DeleteCronMonitorState forgets a cron the monitor no longer watches, because

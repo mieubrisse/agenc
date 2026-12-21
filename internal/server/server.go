@@ -48,6 +48,11 @@ type Server struct {
 	repoUpdateCycleCount int
 	cronSyncer           *CronSyncer
 
+	// cronMissedFireSettleUntil holds off missed-firing judgments after the
+	// machine wakes from sleep, while launchd replays the fires it deferred.
+	// Written and read only by the cron health loop goroutine.
+	cronMissedFireSettleUntil time.Time
+
 	// cachedConfig holds the most recent parsed AgencConfig, updated by the
 	// config watcher. Reads are lock-free via atomic.Pointer; only the config
 	// watcher goroutine writes.

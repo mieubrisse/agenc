@@ -354,3 +354,138 @@ func TestBuildCronQuietNotificationStripsControlSequencesFromConfigSourcedText(t
 		t.Errorf("expected ANSI escapes to be stripped, got title '%q' body '%q'", notification.Title, notification.BodyMarkdown)
 	}
 }
+
+// monthlyCron builds an enabled cron firing at 09:07 on the 1st of each month,
+// the schedule whose skipped firings first went unnoticed.
+func monthlyCron(cronID string) config.CronConfig {
+	return config.CronConfig{ID: cronID, Schedule: "7 9 1 * *", Prompt: "monthly list hygiene"}
+}
+
+// listMissedNotifications returns every missed-firing notification posted.
+func listMissedNotifications(t *testing.T, srv *Server) []*database.Notification {
+	t.Helper()
+	notifications, err := srv.db.ListNotifications(database.ListNotificationsParams{Kind: cronMissedNotificationKind})
+	if err != nil {
+		t.Fatalf("failed to list notifications: %v", err)
+	}
+	return notifications
+}
+
+// localTime builds a moment in the machine's zone, which is the zone the
+// schedule is read in.
+func localTime(month time.Month, day, hour, minute int) time.Time {
+	return time.Date(2026, month, day, hour, minute, 0, 0, time.Local)
+}
+
+func TestCronHealthCycleReportsAMonthlyFiringSkippedWhileTheServerWasStopped(t *testing.T) {
+	srv := newCronHealthTestServer(t)
+	setCrons(srv, map[string]config.CronConfig{"newsletter-list-hygiene-monthly": monthlyCron("cron-monthly")})
+
+	// The server is running on the 30th, then stopped until after the 1st's
+	// 09:07 firing has passed, so nothing launched it.
+	srv.runCronHealthCycle(localTime(time.November, 30, 12, 0))
+	if missed := listMissedNotifications(t, srv); len(missed) != 0 {
+		t.Fatalf("expected no missed-firing note on first sight, got %d", len(missed))
+	}
+
+	srv.runCronHealthCycle(localTime(time.December, 1, 13, 16))
+
+	missed := listMissedNotifications(t, srv)
+	if len(missed) != 1 {
+		t.Fatalf("expected exactly one missed-firing note, got %d", len(missed))
+	}
+	if !strings.Contains(missed[0].Title, "newsletter-list-hygiene-monthly") {
+		t.Errorf("expected the title to name the cron, got '%v'", missed[0].Title)
+	}
+	for _, text := range []string{missed[0].Title, missed[0].BodyMarkdown} {
+		if !strings.Contains(text, "2026-12-01 09:07") {
+			t.Errorf("expected the missed time 2026-12-01 09:07 in '%v'", text)
+		}
+	}
+
+	// Later cycles, and a restart that re-reads the checkpoint from the
+	// database, must not report the same firing again.
+	srv.runCronHealthCycle(localTime(time.December, 1, 13, 17))
+	restarted := &Server{agencDirpath: srv.agencDirpath, logger: srv.logger, db: srv.db}
+	restarted.cachedConfig.Store(srv.cachedConfig.Load())
+	restarted.runCronHealthCycle(localTime(time.December, 2, 8, 0))
+	if missed := listMissedNotifications(t, srv); len(missed) != 1 {
+		t.Fatalf("expected the missed firing to be reported once, got %d notes", len(missed))
+	}
+}
+
+func TestCronHealthCycleSaysNothingAboutAFiringThatLaunched(t *testing.T) {
+	srv := newCronHealthTestServer(t)
+	setCrons(srv, map[string]config.CronConfig{"newsletter-list-hygiene-monthly": monthlyCron("cron-monthly")})
+
+	srv.runCronHealthCycle(localTime(time.November, 30, 12, 0))
+
+	// The 09:07 firing launched a few seconds late, as launchd launches do.
+	// The monitor's own launch record carries it, which is what survives the
+	// nightly prune of the mission that proved it.
+	if err := srv.db.SetCronLastLaunchAt("cron-monthly", localTime(time.December, 1, 9, 7).Add(5*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+
+	srv.runCronHealthCycle(localTime(time.December, 1, 13, 16))
+	if missed := listMissedNotifications(t, srv); len(missed) != 0 {
+		t.Fatalf("expected no note for a firing that launched, got %d", len(missed))
+	}
+}
+
+func TestCronHealthCycleWaitsOutTheGracePeriodBeforeCallingAFiringMissed(t *testing.T) {
+	srv := newCronHealthTestServer(t)
+	setCrons(srv, map[string]config.CronConfig{"newsletter-list-hygiene-monthly": monthlyCron("cron-monthly")})
+
+	srv.runCronHealthCycle(localTime(time.November, 30, 12, 0))
+
+	srv.runCronHealthCycle(localTime(time.December, 1, 9, 20))
+	if missed := listMissedNotifications(t, srv); len(missed) != 0 {
+		t.Fatalf("expected no note inside the grace period, got %d", len(missed))
+	}
+
+	srv.runCronHealthCycle(localTime(time.December, 1, 9, 40))
+	if missed := listMissedNotifications(t, srv); len(missed) != 1 {
+		t.Fatalf("expected one note once the grace period passed, got %d", len(missed))
+	}
+}
+
+func TestCronHealthCycleHoldsMissedFiringJudgmentsWhileSettlingAfterWake(t *testing.T) {
+	srv := newCronHealthTestServer(t)
+	setCrons(srv, map[string]config.CronConfig{"newsletter-list-hygiene-monthly": monthlyCron("cron-monthly")})
+
+	srv.runCronHealthCycle(localTime(time.November, 30, 12, 0))
+
+	// The machine just woke; launchd is replaying the deferred fire.
+	wokeAt := localTime(time.December, 1, 13, 16)
+	srv.cronMissedFireSettleUntil = wokeAt.Add(cronHealthStartupDelay)
+	srv.runCronHealthCycle(wokeAt)
+	if missed := listMissedNotifications(t, srv); len(missed) != 0 {
+		t.Fatalf("expected no judgment while settling after wake, got %d notes", len(missed))
+	}
+
+	// The replayed launch landed during the settle window.
+	if err := srv.db.SetCronLastLaunchAt("cron-monthly", wokeAt.Add(20*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	srv.runCronHealthCycle(wokeAt.Add(cronHealthStartupDelay))
+	if missed := listMissedNotifications(t, srv); len(missed) != 0 {
+		t.Fatalf("expected a replayed launch to count, got %d notes", len(missed))
+	}
+}
+
+func TestCronHealthCycleKeepsItsOwnRecordOfTheLatestLaunch(t *testing.T) {
+	srv := newCronHealthTestServer(t)
+	setCrons(srv, map[string]config.CronConfig{"hn-daily-pull": dailyCron("cron-hn")})
+
+	recordCronMission(t, srv, "cron-hn")
+	srv.runCronHealthCycle(time.Now())
+
+	states, err := srv.db.ListCronMonitorStates()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(states) != 1 || states[0].LastLaunchAt == nil {
+		t.Fatalf("expected the launch to be copied into the monitor's own record, got %+v", states)
+	}
+}

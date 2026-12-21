@@ -52,6 +52,7 @@ func getMigrationSteps() []migrationStep {
 		{migrateAddClaudeEnv, "add claude_env column"},
 		{migrateAddUnattended, "add unattended column"},
 		{migrateCreateCronMonitorStateTable, "create cron_monitor_state table"},
+		{migrateAddCronMissedFireColumns, "add launch and missed-fire columns to cron_monitor_state"},
 	}
 }
 

@@ -33,6 +33,21 @@ const (
 	// cronQuietNotificationKind tags the notification this monitor posts.
 	cronQuietNotificationKind = "cron.quiet"
 
+	// cronMissedNotificationKind tags the notification posted when a single
+	// scheduled firing never launched.
+	cronMissedNotificationKind = "cron.missed"
+
+	// cronMissedFireGrace is how long after a scheduled fire time a launch may
+	// still arrive before the firing is called missed. Generous because a
+	// launch is recorded only once the mission exists, and nothing is lost by
+	// mentioning a missed firing half an hour late.
+	cronMissedFireGrace = 30 * time.Minute
+
+	// cronWakeGapThreshold is how long a gap between two monitor cycles must be
+	// before it is read as the machine having slept. The ticker runs every
+	// minute, so a gap this size means the process was not running.
+	cronWakeGapThreshold = 5 * cronHealthCheckInterval
+
 	// CronMissionSource is the missions.source value the cron scheduler writes.
 	// Missions carrying it are how a cron proves it ran. Exported so the
 	// wrapper in cmd can recognise a cron mission.
@@ -62,6 +77,19 @@ type monitoredCron struct {
 	// this cron's current quiet spell, which is what keeps a cron broken for a
 	// month to one note rather than thirty.
 	hasBeenReportedQuiet bool
+	// lastLaunchAt is the most recent scheduled launch known for this cron,
+	// from the monitor's own record or a mission, whichever is later.
+	lastLaunchAt *time.Time
+	// missedFireCheckedThrough is the latest scheduled fire time already
+	// judged for a missed firing. Nil until the monitor starts watching.
+	missedFireCheckedThrough *time.Time
+}
+
+// missedFiring is one scheduled fire time that passed with no launch recorded.
+type missedFiring struct {
+	cronName           string
+	scheduleExpression string
+	dueAt              time.Time
 }
 
 // runCronHealthLoop periodically checks whether every enabled cron is still
@@ -83,12 +111,23 @@ func (s *Server) runCronHealthLoop(ctx context.Context) {
 	ticker := time.NewTicker(cronHealthCheckInterval)
 	defer ticker.Stop()
 
+	lastCycleAt := time.Now()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			s.runCronHealthCycle(time.Now())
+			now := time.Now()
+			// Wall-clock difference (Round(0) drops the monotonic reading,
+			// which does not advance while a Mac sleeps). A long gap means the
+			// machine just woke, and launchd is about to replay the cron fires
+			// it deferred; judging a missed firing before they land would
+			// report runs that are seconds from starting.
+			if now.Round(0).Sub(lastCycleAt.Round(0)) > cronWakeGapThreshold {
+				s.cronMissedFireSettleUntil = now.Add(cronHealthStartupDelay)
+			}
+			lastCycleAt = now
+			s.runCronHealthCycle(now)
 		}
 	}
 }
@@ -121,11 +160,127 @@ func (s *Server) runCronHealthCycle(now time.Time) {
 		}
 	}
 
-	if len(newlyQuiet) == 0 {
+	if len(newlyQuiet) > 0 {
+		s.reportQuietCrons(newlyQuiet, monitored, now)
+	}
+
+	if now.Before(s.cronMissedFireSettleUntil) {
+		return
+	}
+	s.checkMissedFirings(monitored, quietCronNames, now)
+}
+
+// checkMissedFirings reports, once each, the scheduled firings that passed
+// with no launch recorded.
+//
+// The quiet check above needs two of a cron's own cycles to pass before it
+// speaks, which for a monthly cron is two months. This check asks the narrower
+// question of every single firing: the schedule said this cron should have
+// launched at a given minute, the grace period has passed, and no launch at or
+// after that minute is on record. Each fire time is judged exactly once, which
+// the missed_fire_checked_through checkpoint enforces across cycles and
+// restarts, so a firing skipped while the server was stopped is still reported
+// when it comes back.
+//
+// A cron already reported quiet is left to that note: a cron that is dead
+// rather than unlucky would otherwise earn one notification per firing.
+func (s *Server) checkMissedFirings(monitored []monitoredCron, quietCronNames map[string]cronhealth.Finding, now time.Time) {
+	missed := []missedFiring{}
+	for _, cron := range monitored {
+		// Start watching from now, so fires from before the monitor kept its
+		// own launch record are never judged against a record that is missing.
+		if cron.missedFireCheckedThrough == nil {
+			if err := s.db.SetCronMissedFireCheckedThrough(cron.cronID, now); err != nil {
+				s.logger.Printf("Cron health: failed to start watching firings of '%v': %v", cron.state.Name, err)
+			}
+			continue
+		}
+
+		dueAt, hasFired := cronhealth.PreviousFireTime(cron.state.Schedule, now.Add(-cronMissedFireGrace))
+		if !hasFired || !dueAt.After(*cron.missedFireCheckedThrough) {
+			continue
+		}
+
+		_, isQuiet := quietCronNames[cron.state.Name]
+		launched := cron.lastLaunchAt != nil && !cron.lastLaunchAt.Before(dueAt)
+		if !launched && !isQuiet && !cron.hasBeenReportedQuiet {
+			missed = append(missed, missedFiring{
+				cronName:           cron.state.Name,
+				scheduleExpression: cron.state.ScheduleExpression,
+				dueAt:              dueAt,
+			})
+			// The checkpoint moves only once the note is posted, below, so a
+			// failed post is retried rather than lost.
+			continue
+		}
+
+		if err := s.db.SetCronMissedFireCheckedThrough(cron.cronID, dueAt); err != nil {
+			s.logger.Printf("Cron health: failed to record that '%v' was checked through %v: %v", cron.state.Name, dueAt, err)
+		}
+	}
+
+	if len(missed) == 0 {
 		return
 	}
 
-	s.reportQuietCrons(newlyQuiet, monitored, now)
+	notification := buildCronMissedNotification(missed)
+	if err := s.db.CreateNotification(notification); err != nil {
+		s.logger.Printf("Cron health: failed to post the missed-firing notification: %v", err)
+		return
+	}
+
+	reportedNames := make([]string, 0, len(missed))
+	for _, firing := range missed {
+		reportedNames = append(reportedNames, firing.cronName)
+		for _, cron := range monitored {
+			if cron.state.Name != firing.cronName {
+				continue
+			}
+			if err := s.db.SetCronMissedFireCheckedThrough(cron.cronID, firing.dueAt); err != nil {
+				s.logger.Printf("Cron health: failed to record that '%v' was reported missed: %v", firing.cronName, err)
+			}
+			break
+		}
+	}
+	s.logger.Printf("Cron health: reported %d missed firing(s): %v", len(missed), strings.Join(reportedNames, ", "))
+}
+
+// buildCronMissedNotification composes the note for scheduled firings that
+// never launched. Pure so its wording is testable without a database.
+func buildCronMissedNotification(missed []missedFiring) *database.Notification {
+	title := fmt.Sprintf("%d cron jobs missed a scheduled run", len(missed))
+	if len(missed) == 1 {
+		title = fmt.Sprintf("%v missed its scheduled run at %v", missed[0].cronName, missed[0].dueAt.Local().Format("2006-01-02 15:04"))
+	}
+
+	var body strings.Builder
+	body.WriteString("These cron jobs were due to launch and no launch was recorded:\n\n")
+	for _, firing := range missed {
+		fmt.Fprintf(
+			&body,
+			"- **%v** — due at %v on its '%v' schedule\n",
+			sanitizeNotificationLine(firing.cronName),
+			firing.dueAt.Local().Format("2006-01-02 15:04"),
+			sanitizeNotificationLine(firing.scheduleExpression),
+		)
+	}
+	body.WriteString("\nA firing is called missed when no launch has been recorded ")
+	fmt.Fprintf(&body, "%v after it was due. ", describeGrace(cronMissedFireGrace))
+	body.WriteString("A common cause is the machine or the AgenC server being off at that time; launchd does not replay a fire missed across a shutdown. ")
+	body.WriteString("Each missed firing is mentioned once.\n\n")
+	body.WriteString("`agenc cron history <name>` shows one cron's recent runs, and `agenc cron run <name>` runs it now.\n")
+
+	return &database.Notification{
+		ID:           uuid.New().String(),
+		Kind:         cronMissedNotificationKind,
+		Title:        sanitizeNotificationLine(title),
+		BodyMarkdown: body.String(),
+	}
+}
+
+// describeGrace renders the grace period for the note.
+func describeGrace(d time.Duration) string {
+	return fmt.Sprintf("%d minutes", int(d.Minutes()))
 }
 
 // reportQuietCrons posts a single notification naming every cron that just went
@@ -212,9 +367,12 @@ func (s *Server) gatherMonitoredCrons(now time.Time) ([]monitoredCron, error) {
 	for name, cronCfg := range enabledCrons {
 		firstSeenAt := now
 		var hasBeenReportedQuiet bool
+		var storedLastLaunchAt, missedFireCheckedThrough *time.Time
 		if storedState, isKnown := storedStatesByCronID[cronCfg.ID]; isKnown {
 			firstSeenAt = storedState.FirstSeenAt
 			hasBeenReportedQuiet = storedState.QuietNotifiedAt != nil
+			storedLastLaunchAt = storedState.LastLaunchAt
+			missedFireCheckedThrough = storedState.MissedFireCheckedThrough
 		} else if err := s.db.RecordCronFirstSeen(cronCfg.ID, now); err != nil {
 			// Without a stable reference point this cron cannot be judged
 			// without risking a false report, so leave it for the next cycle.
@@ -235,14 +393,29 @@ func (s *Server) gatherMonitoredCrons(now time.Time) ([]monitoredCron, error) {
 			Schedule:           schedule,
 			FirstSeenAt:        firstSeenAt,
 		}
+		// The latest launch is whichever is later: the monitor's own record,
+		// or a mission it can see. The record is what survives the nightly
+		// mission prune, so a launch is copied into it the first cycle it is
+		// visible.
+		lastLaunchAt := storedLastLaunchAt
 		if lastMissionAt, hasRun := lastMissionByCronID[cronCfg.ID]; hasRun {
-			state.LastMissionAt = &lastMissionAt
+			// Compared at the stored precision, so a launch already recorded
+			// is not rewritten every cycle for its sub-second remainder.
+			if lastLaunchAt == nil || lastMissionAt.Truncate(time.Second).After(*lastLaunchAt) {
+				lastLaunchAt = &lastMissionAt
+				if err := s.db.SetCronLastLaunchAt(cronCfg.ID, lastMissionAt); err != nil {
+					s.logger.Printf("Cron health: failed to record the latest launch of '%v': %v", name, err)
+				}
+			}
 		}
+		state.LastMissionAt = lastLaunchAt
 
 		monitored = append(monitored, monitoredCron{
-			cronID:               cronCfg.ID,
-			state:                state,
-			hasBeenReportedQuiet: hasBeenReportedQuiet,
+			cronID:                   cronCfg.ID,
+			state:                    state,
+			hasBeenReportedQuiet:     hasBeenReportedQuiet,
+			lastLaunchAt:             lastLaunchAt,
+			missedFireCheckedThrough: missedFireCheckedThrough,
 		})
 	}
 
