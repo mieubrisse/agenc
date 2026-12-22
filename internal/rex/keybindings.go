@@ -171,8 +171,8 @@ func CreateCommandNames(resolved []config.ResolvedPaletteCommand) []string {
 
 // agencLuaPrelude is the fixed body of agenc.lua after the constants. It holds
 // no generated text. Every value known only at run time (block, session, the
-// chosen command) travels as an argv element of rex.exec; the source never
-// concatenates strings, and ctx is read only in argv's table constructor.
+// chosen command) travels as an argv element of rex.exec, or as a table value
+// of a Rex API call; the source never concatenates strings.
 const agencLuaPrelude = `
 -- argv builds a fixed argument vector: agenc rex SUB, the caller's block and
 -- session when Rex supplies them, the entries of flags, then -- and the
@@ -221,10 +221,85 @@ local function creates_mission(command)
   return string.sub(command, 1, #open_repo_prefix) == open_repo_prefix
 end
 
--- run executes argv and raises its trimmed stderr when it fails, so Rex shows
--- the reason to whoever pressed the key.
-local function run(a, timeout, creates)
-  local r, err = rex.exec(a, {env = env, timeout = timeout})
+-- on_remote reports whether the action's session lives on another Rex server.
+-- Rex for Mac runs every action from its own server's configuration, even for
+-- a session on a remote host, so rex.exec there would start agenc on this
+-- machine, which does not hold that session's missions. ctx.server names the
+-- session's server, and rex.servers lists the other servers this one connects
+-- to; the value is only compared, never placed in an argument.
+local function on_remote(ctx)
+  local server = ctx.server
+  if server == nil then
+    return false
+  end
+  for _, label in ipairs(rex.servers()) do
+    if label == server then
+      return true
+    end
+  end
+  return false
+end
+
+-- block_method calls one of a terminal block's own methods.
+local function block_method(block, method, args)
+  return rex.call("block.method", {session_id = block.session_id, block_id = block.block_id, method = method, args = args})
+end
+
+-- run_remote is rex.exec for the session's own host: it runs argv there,
+-- waits up to timeout seconds and returns the same kind of result. API calls
+-- from an action go to the server that owns its session, so the command runs
+-- in a terminal block on that server, which no window ever shows. Rex's docs
+-- describe rex.exec.session for this, but Rex 1.0.1 does not have it, and an
+-- action has no rex.wait, so this asks for the exit status until there is one.
+-- The block outlives its command so that its output can be read, which is why
+-- every path below reaches block.close. A terminal mixes stdout, stderr and
+-- anything the login shell prints, so stdout is the last line that looks like
+-- the JSON AgenC prints. It assumes agenc and PATH sit at the same places on
+-- both hosts.
+local function run_remote(ctx, a, timeout)
+  local b, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env, exit = {on_completion = false}}})
+  if b == nil then
+    return nil, err
+  end
+  local block = {session_id = ctx.session_id, block_id = b.block_id}
+  local deadline = os.time() + timeout
+  local result = {ok = false, timed_out = true}
+  while os.time() < deadline do
+    local p, perr = block_method(block, "process")
+    if p == nil then
+      result, err = nil, perr
+      break
+    end
+    if p.last_exit ~= nil then
+      local f, ferr = block_method(block, "format", {unwrap = true})
+      if f == nil then
+        result, err = nil, ferr
+        break
+      end
+      result = {ok = p.last_exit.exit_code == 0, stdout = "", stderr = f.content}
+      for line in string.gmatch(tostring(f.content), "[^\r\n]+") do
+        if string.sub(line, 1, 1) == "{" then
+          result.stdout = line
+        end
+      end
+      break
+    end
+    rex.exec({"/bin/sleep", "0.1"})
+  end
+  rex.call("block.close", block)
+  return result, err
+end
+
+-- run executes argv on the host that owns the action's session and raises its
+-- trimmed stderr when it fails, so Rex shows the reason to whoever pressed the
+-- key.
+local function run(ctx, a, timeout, creates)
+  local r, err
+  if on_remote(ctx) then
+    r, err = run_remote(ctx, a, timeout)
+  else
+    r, err = rex.exec(a, {env = env, timeout = timeout})
+  end
   if r == nil then
     error(trimmed(err), 0)
   end
@@ -279,7 +354,7 @@ local function switch_to(ctx, stdout)
 end
 
 local function dispatch(ctx, command)
-  local r = run(argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))
+  local r = run(ctx, argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))
   switch_to(ctx, r.stdout)
 end
 
@@ -288,7 +363,7 @@ end
 -- When the items are not native, or the app cannot show prompts, it opens
 -- the fzf New Mission layer instead. A cancel at either prompt is silent.
 local function new_mission(ctx)
-  local items = run(argv(ctx, "new-mission-items"), 10)
+  local items = run(ctx, argv(ctx, "new-mission-items"), 10)
   local data, err = rex.json.decode(items.stdout)
   if data == nil then
     error(trimmed(err), 0)
@@ -337,14 +412,14 @@ local function new_mission(ctx)
     end
     choice = table.concat({"github:", ref})
   end
-  local r = run(argv(ctx, "create-mission", {choice}), create_timeout, true)
+  local r = run(ctx, argv(ctx, "create-mission", {choice}), create_timeout, true)
   switch_to(ctx, r.stdout)
 end
 
 -- attach_items runs agenc rex attach-mission-items with flags and returns
 -- its decoded answer: {native = ..., items = {...}}.
 local function attach_items(ctx, flags)
-  local r = run(argv(ctx, "attach-mission-items", nil, flags), 10)
+  local r = run(ctx, argv(ctx, "attach-mission-items", nil, flags), 10)
   local data, err = rex.json.decode(r.stdout)
   if data == nil then
     error(trimmed(err), 0)
@@ -420,12 +495,12 @@ local function attach_mission(ctx)
   -- counting time spent in a picker: the items call, an optional search and
   -- this attach share that budget. The first two are normally fast, so the
   -- attach gets almost all of it.
-  local r = run(argv(ctx, "attach-mission", {choice}), create_timeout, resume_timeout_message)
+  local r = run(ctx, argv(ctx, "attach-mission", {choice}), create_timeout, resume_timeout_message)
   switch_to(ctx, r.stdout)
 end
 
 local function palette(ctx)
-  local r = run(argv(ctx, "palette-items"), 10)
+  local r = run(ctx, argv(ctx, "palette-items"), 10)
   local data, err = rex.json.decode(r.stdout)
   if data == nil then
     error(trimmed(err), 0)
@@ -444,7 +519,7 @@ local function palette(ctx)
     -- CLI is one). Open an fzf picker in a floating layer instead; every
     -- other reason is still raised below.
     if why == "unsupported" or why == "no_client" then
-      run(argv(ctx, "palette"), 10)
+      run(ctx, argv(ctx, "palette"), 10)
       return
     end
     local msg = {"AgenC palette got no answer: ", tostring(why)}
@@ -470,48 +545,10 @@ local function palette(ctx)
   dispatch(ctx, choice)
 end
 
--- on_remote reports whether the action's session lives on another Rex server.
--- Rex for Mac runs every action from its own server's configuration, even for
--- a session on a remote host, so rex.exec there would start agenc on this
--- machine, which does not hold that session's missions. ctx.server names the
--- session's server, and rex.servers lists the other servers this one connects
--- to; the value is only compared, never placed in an argument.
-local function on_remote(ctx)
-  local server = ctx.server
-  if server == nil then
-    return false
-  end
-  for _, label in ipairs(rex.servers()) do
-    if label == server then
-      return true
-    end
-  end
-  return false
-end
-
--- run_remote starts argv on the session's own host, in a terminal block that
--- is never placed in a window and closes when agenc exits successfully. API
--- calls from an action go to the server that owns its session, so the block
--- runs where the missions are. Nothing reads its output, so it suits only the
--- commands that show their own layer or need no answer: agenc rex palette and
--- agenc rex dispatch. A failure is not shown, and one that fails quickly
--- leaves its block open, because Rex keeps a terminal whose program fails
--- quickly. It assumes agenc and PATH sit at the same places on both hosts.
-local function run_remote(ctx, a)
-  local r, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})
-  if r == nil then
-    error(trimmed(err), 0)
-  end
-end
-
 rex.action{
   name = "agenc_palette",
   title = "AgenC: Command Palette",
   run = function(ctx, args)
-    if on_remote(ctx) then
-      run_remote(ctx, argv(ctx, "palette"))
-      return
-    end
     palette(ctx)
   end,
 }
@@ -522,14 +559,6 @@ rex.action{
   args = {command = "string?"},
   run = function(ctx, args)
     local command = args and args.command
-    if on_remote(ctx) then
-      if command == nil or command == "" then
-        run_remote(ctx, argv(ctx, "palette"))
-        return
-      end
-      run_remote(ctx, argv(ctx, "dispatch", {command}))
-      return
-    end
     if command == nil or command == "" then
       palette(ctx)
       return

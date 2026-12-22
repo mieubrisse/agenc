@@ -8,6 +8,20 @@ An entry is written in the pull request that makes the change, marked *Not yet r
 Breaking Changes
 ----------------
 
+### Keys pressed on a second Mac need `agenc rex inject` run there again
+
+*Not yet released.*
+
+If you reach the Mac that runs AgenC from a second Mac in Rex, the keys on the second Mac now behave as they do on the first: they open the same pickers, ask the app to move to a new or attached mission's tab, and say why when they fail. The second Mac runs those keys from its own copy of `agenc.lua`, which an upgrade does not rewrite. Until you rewrite it, its keys keep the old behaviour: the app stays on the tab you were on and errors are not shown.
+
+**Migration:** after `brew upgrade agenc` on both Macs, run this on the second one:
+
+```
+agenc rex inject
+```
+
+If you use Rex on one Mac only, no step is needed.
+
 ### `agenc doctor` exits 1 on a problem, and a mission without claude is refused
 
 *Shipped in v0.19.0.*

@@ -338,7 +338,7 @@ func TestGeneratedLuaHasNoRuntimeInterpolation(t *testing.T) {
 	if strings.Contains(code, "..") {
 		t.Error("generated Lua uses .. concatenation")
 	}
-	for _, banned := range []string{"os.", "io.", "loadstring", "load(", "dofile", "require", "rex.set", "rex.unbind", "[[", "]]"} {
+	for _, banned := range []string{"os.execute", "os.exit", "os.getenv", "os.remove", "os.rename", "os.setlocale", "os.tmpname", "io.", "loadstring", "load(", "dofile", "require", "rex.set", "rex.unbind", "[[", "]]"} {
 		if strings.Contains(code, banned) {
 			t.Errorf("generated Lua contains %q", banned)
 		}
@@ -347,12 +347,13 @@ func TestGeneratedLuaHasNoRuntimeInterpolation(t *testing.T) {
 	// ctx. appears only inside the argv helper's caller table constructor,
 	// in switch_to's nil test of ctx.client_id, in on_remote's read of
 	// ctx.server (compared, never placed in an argument or in code), and as
-	// the session_id table value run_remote hands to session.new_block.
+	// the session_id table value run_remote hands to Rex's API.
 	allowedCtxLines := map[string]bool{}
 	allowedCtxLines[`local caller = {{"--block", ctx.block_id}, {"--session", ctx.session_id}}`] = true
 	allowedCtxLines[`if ctx.client_id == nil then`] = true
 	allowedCtxLines[`local server = ctx.server`] = true
-	allowedCtxLines[`local r, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})`] = true
+	allowedCtxLines[`local b, err = rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env, exit = {on_completion = false}}})`] = true
+	allowedCtxLines[`local block = {session_id = ctx.session_id, block_id = b.block_id}`] = true
 	ctxLines := 0
 	for _, line := range strings.Split(code, "\n") {
 		if !strings.Contains(line, "ctx.") {
@@ -363,8 +364,8 @@ func TestGeneratedLuaHasNoRuntimeInterpolation(t *testing.T) {
 			t.Errorf("ctx. used outside the argv table constructor and the client_id test: %q", line)
 		}
 	}
-	if ctxLines != 4 {
-		t.Errorf("found %d lines with ctx., want 4", ctxLines)
+	if ctxLines != 5 {
+		t.Errorf("found %d lines with ctx., want 5", ctxLines)
 	}
 
 	// Every top-level statement is a local, a function, rex.action or rex.bind.
@@ -494,7 +495,7 @@ func TestGeneratedLuaPaletteFallsBackToLayer(t *testing.T) {
 	code := all[start:]
 	cancelled := strings.Index(code, `if why == "cancelled" then`)
 	fallback := strings.Index(code, `if why == "unsupported" or why == "no_client" then`)
-	runPalette := strings.Index(code, `run(argv(ctx, "palette"), 10)`)
+	runPalette := strings.Index(code, `run(ctx, argv(ctx, "palette"), 10)`)
 	raise := strings.Index(code, `error(table.concat(msg), 0)`)
 	if cancelled < 0 || fallback < 0 || runPalette < 0 || raise < 0 {
 		t.Fatalf("missing piece: cancelled=%d fallback=%d run=%d raise=%d", cancelled, fallback, runPalette, raise)
@@ -540,7 +541,7 @@ func TestGeneratedLuaSwitchesToNewMissionTab(t *testing.T) {
 		`local function switch_to(ctx, stdout)`,
 		`if ctx.client_id == nil then`,
 		`pcall(rex.client.queue, "session.select", {session_id = data.session_id, window_id = data.window_id})`,
-		`local r = run(argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))`,
+		`local r = run(ctx, argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))`,
 		`switch_to(ctx, r.stdout)`,
 	} {
 		if !strings.Contains(code, want) {
@@ -560,7 +561,7 @@ func TestGeneratedLuaNewMissionFlow(t *testing.T) {
 	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
 	for _, want := range []string{
 		`local function new_mission(ctx)`,
-		`run(argv(ctx, "new-mission-items"), 10)`,
+		`run(ctx, argv(ctx, "new-mission-items"), 10)`,
 		`if data.native ~= true then`,
 		`dispatch(ctx, "newMission")`,
 		`placeholder = "Search repos"`,
@@ -569,7 +570,7 @@ func TestGeneratedLuaNewMissionFlow(t *testing.T) {
 		`if choice == "github" then`,
 		`rex.ui.input{title = "Github Repo", placeholder = "owner/repo, or a GitHub URL"}`,
 		`table.concat({"github:", ref})`,
-		`local r = run(argv(ctx, "create-mission", {choice}), create_timeout, true)`,
+		`local r = run(ctx, argv(ctx, "create-mission", {choice}), create_timeout, true)`,
 		`if type(data) ~= "table" then`,
 		`"AgenC returned an unreadable New Mission list"`,
 		`if trimmed(ref) == "" then`,
@@ -611,10 +612,10 @@ func TestGeneratedLuaRoutesNewMissionNatively(t *testing.T) {
 func TestGeneratedLuaTimeoutSaysMissionIsStarting(t *testing.T) {
 	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
 	for _, want := range []string{
-		`local function run(a, timeout, creates)`,
+		`local function run(ctx, a, timeout, creates)`,
 		"if r.timed_out then\n    if type(creates) == \"string\" then\n      error(creates, 0)\n    end\n    if creates then\n      error(\"The mission is still starting; it will appear in the pool. Switch to it with Attach Mission.\", 0)\n    end\n    error(\"AgenC took too long to answer.\", 0)\n  end",
-		`local r = run(argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))`,
-		`local r = run(argv(ctx, "create-mission", {choice}), create_timeout, true)`,
+		`local r = run(ctx, argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))`,
+		`local r = run(ctx, argv(ctx, "create-mission", {choice}), create_timeout, true)`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("generated Lua lacks %q", want)
@@ -671,7 +672,7 @@ func TestGeneratedLuaAttachMissionFlow(t *testing.T) {
 	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
 	for _, want := range []string{
 		`local function attach_mission(ctx)`,
-		`run(argv(ctx, "attach-mission-items", nil, flags), 10)`,
+		`run(ctx, argv(ctx, "attach-mission-items", nil, flags), 10)`,
 		`"AgenC returned an unreadable Attach Mission list"`,
 		`if data.native ~= true then`,
 		`dispatch(ctx, "switchMission")`,
@@ -684,7 +685,7 @@ func TestGeneratedLuaAttachMissionFlow(t *testing.T) {
 		`"Attach Mission got no answer: "`,
 		`error("Attach Mission returned an unexpected answer", 0)`,
 		`local resume_timeout_message = "The mission is still resuming; its tab will open in this session. Run Attach Mission again to switch to it."`,
-		`local r = run(argv(ctx, "attach-mission", {choice}), create_timeout, resume_timeout_message)`,
+		`local r = run(ctx, argv(ctx, "attach-mission", {choice}), create_timeout, resume_timeout_message)`,
 	} {
 		if !strings.Contains(code, want) {
 			t.Errorf("generated Lua lacks %q", want)
@@ -731,40 +732,54 @@ func TestGeneratedLuaRoutesAttachMissionNatively(t *testing.T) {
 
 // TestGeneratedLuaRunsRemoteSessionsOnTheirHost: Rex for Mac runs every action
 // from its own server's configuration, even for a session on a remote host, so
-// rex.exec would start agenc on the wrong machine. Both actions must check for
-// a remote session first and hand it to run_remote, which starts agenc in a
-// block on the session's own host.
+// rex.exec would start agenc on the wrong machine. The choice of host is made
+// once, in run, so a remote session takes the same pickers, create and tab
+// switch as a local one (#141).
 func TestGeneratedLuaRunsRemoteSessionsOnTheirHost(t *testing.T) {
 	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
 	for _, piece := range []string{
 		"local function on_remote(ctx)",
 		"for _, label in ipairs(rex.servers()) do",
-		"local function run_remote(ctx, a)",
-		`rex.call("session.new_block", {session_id = ctx.session_id, flavor = "com.superlogical.terminal.shell", label = "agenc", options = {command = a, env = env}})`,
+		"local function run_remote(ctx, a, timeout)",
+		"if on_remote(ctx) then\n    r, err = run_remote(ctx, a, timeout)\n  else\n    r, err = rex.exec(a, {env = env, timeout = timeout})\n  end",
 	} {
 		if !strings.Contains(code, piece) {
 			t.Errorf("generated Lua lacks %q", piece)
 		}
 	}
-	for _, action := range []string{`name = "agenc_palette"`, `name = "agenc_run"`} {
-		start := strings.Index(code, action)
-		if start < 0 {
-			t.Fatalf("generated Lua has no %s", action)
-		}
-		body := code[start:]
-		if end := strings.Index(body[1:], "rex.action{"); end >= 0 {
-			body = body[:end+1]
-		}
-		remote := strings.Index(body, "if on_remote(ctx) then")
-		local := strings.Index(body, "palette(ctx)")
-		if remote < 0 || local < 0 || remote > local {
-			t.Errorf("%s does not check on_remote before running locally: remote=%d local=%d", action, remote, local)
+	if n := strings.Count(code, "on_remote(ctx)"); n != 2 {
+		t.Errorf("on_remote(ctx) appears %d times, want 2 (its definition and run): a second branch would skip the pickers or the tab switch", n)
+	}
+}
+
+// TestGeneratedLuaRemoteRunReadsTheResult: a remote command's exit status and
+// output come back, and its hidden block, which Rex keeps after the command
+// exits, is closed on every path once it exists.
+func TestGeneratedLuaRemoteRunReadsTheResult(t *testing.T) {
+	code := stripLuaComments(GenerateAgencLua(todaysDefaultParams(t)))
+	start := strings.Index(code, "local function run_remote(ctx, a, timeout)")
+	if start < 0 {
+		t.Fatal("generated Lua has no run_remote with a timeout")
+	}
+	fn := code[start:]
+	fn = fn[:strings.Index(fn, "\nend")]
+	for _, want := range []string{
+		"exit = {on_completion = false}",
+		`block_method(block, "process")`,
+		`block_method(block, "format", {unwrap = true})`,
+		"timed_out = true",
+		"last_exit.exit_code == 0",
+	} {
+		if !strings.Contains(fn, want) {
+			t.Errorf("run_remote lacks %q", want)
 		}
 	}
-	if !strings.Contains(code, `run_remote(ctx, argv(ctx, "palette"))`) {
-		t.Error("remote palette does not run agenc rex palette")
+	closeAt := strings.Index(fn, `rex.call("block.close", block)`)
+	created := strings.Index(fn, "local block = {")
+	if created < 0 || closeAt < created {
+		t.Fatalf("run_remote: block at %d, close at %d, want the block closed", created, closeAt)
 	}
-	if !strings.Contains(code, `run_remote(ctx, argv(ctx, "dispatch", {command}))`) {
-		t.Error("remote command does not run agenc rex dispatch")
+	if strings.Contains(fn[created:closeAt], "return") || strings.Contains(fn[created:closeAt], "error(") {
+		t.Error("run_remote can leave before it closes the block")
 	}
 }
