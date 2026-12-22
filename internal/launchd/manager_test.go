@@ -80,3 +80,13 @@ func TestVerifyLaunchctlAvailable(t *testing.T) {
 		t.Skipf("launchctl not available (expected on macOS only): %v", err)
 	}
 }
+
+func TestRemoveJobByLabel_AbsentJobIsNotAnError(t *testing.T) {
+	if err := VerifyLaunchctlAvailable(); err != nil {
+		t.Skipf("launchctl not available (expected on macOS only): %v", err)
+	}
+
+	if err := NewManager().RemoveJobByLabel("agenc-test.no-such-job"); err != nil {
+		t.Errorf("removing a job launchd does not have should succeed: %v", err)
+	}
+}

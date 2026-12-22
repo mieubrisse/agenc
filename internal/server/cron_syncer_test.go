@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/launchd"
@@ -51,6 +52,15 @@ type mockLaunchdManager struct {
 	// Configurable errors for testing failure paths
 	unloadErr    error
 	removeJobErr error
+
+	// pollsUntilRemoved is how many IsLoaded calls still see a job after
+	// RemoveJobByLabel, the way launchd keeps a job while its process exits.
+	pollsUntilRemoved int
+	// isLoadedErrsAfterRemove is how many of those calls fail outright first.
+	isLoadedErrsAfterRemove int
+	// loadedWhileStillPresent records a LoadPlist made before the removed job
+	// was gone, which launchd refuses.
+	loadedWhileStillPresent bool
 }
 
 func newMockManager() *mockLaunchdManager {
@@ -60,10 +70,24 @@ func newMockManager() *mockLaunchdManager {
 }
 
 func (m *mockLaunchdManager) IsLoaded(label string) (bool, error) {
+	if len(m.removeJobCalls) > 0 && m.removeJobErr == nil {
+		if m.isLoadedErrsAfterRemove > 0 {
+			m.isLoadedErrsAfterRemove--
+			return false, errors.New("simulated launchctl list failure")
+		}
+		if m.pollsUntilRemoved > 0 {
+			m.pollsUntilRemoved--
+		} else {
+			m.loadedLabels[label] = false
+		}
+	}
 	return m.loadedLabels[label], nil
 }
 
 func (m *mockLaunchdManager) LoadPlist(plistPath string) error {
+	if len(m.removeJobCalls) > 0 && m.loadedLabels[m.removeJobCalls[0]] {
+		m.loadedWhileStillPresent = true
+	}
 	m.loadCalls = append(m.loadCalls, plistPath)
 	return nil
 }
@@ -259,6 +283,63 @@ func TestSyncCronJob_UnloadAndRemoveBothFail(t *testing.T) {
 	// LoadPlist should NOT have been called
 	if len(mock.loadCalls) != 0 {
 		t.Errorf("expected 0 load calls when removal fails, got %d", len(mock.loadCalls))
+	}
+}
+
+// syncChangedCronThroughRemoveFallback syncs a loaded cron whose prompt changed
+// while UnloadPlist fails, so the reload goes through RemoveJobByLabel.
+func syncChangedCronThroughRemoveFallback(t *testing.T, mock *mockLaunchdManager, removalTimeout time.Duration) error {
+	t.Helper()
+
+	syncer := newCronSyncerWithManager(t.TempDir(), mock)
+	syncer.removalPollInterval = time.Millisecond
+	syncer.removalTimeout = removalTimeout
+	plistDir := t.TempDir()
+	testLog := &syncerTestLogger{}
+
+	cronCfg := config.CronConfig{
+		ID:       "test-uuid-1234",
+		Schedule: "0 9 * * *",
+		Prompt:   "original prompt",
+	}
+	if err := syncer.syncCronJob("test-job", cronCfg, plistDir, "/usr/bin/agenc", testLog); err != nil {
+		t.Fatalf("first sync failed: %v", err)
+	}
+
+	mock.loadedLabels[launchd.CronToLabel(syncer.cronPlistPrefix, cronCfg.ID)] = true
+	mock.unloadErr = errors.New("simulated unload failure")
+	mock.loadCalls = nil
+
+	cronCfg.Prompt = "updated prompt"
+	return syncer.syncCronJob("test-job", cronCfg, plistDir, "/usr/bin/agenc", testLog)
+}
+
+func TestSyncCronJob_RemoveFallbackWaitsForJobToGo(t *testing.T) {
+	mock := newMockManager()
+	mock.pollsUntilRemoved = 3
+	mock.isLoadedErrsAfterRemove = 1 // one failed check must not end the wait
+
+	if err := syncChangedCronThroughRemoveFallback(t, mock, 10*time.Second); err != nil {
+		t.Fatalf("sync should succeed once the job is gone: %v", err)
+	}
+	if mock.loadedWhileStillPresent {
+		t.Error("LoadPlist was called while the removed job was still in launchd")
+	}
+	if len(mock.loadCalls) != 1 {
+		t.Errorf("expected 1 load call once the job is gone, got %d", len(mock.loadCalls))
+	}
+}
+
+func TestSyncCronJob_RemoveFallbackDoesNotLoadWhenJobNeverGoes(t *testing.T) {
+	mock := newMockManager()
+	mock.pollsUntilRemoved = 1_000_000
+
+	err := syncChangedCronThroughRemoveFallback(t, mock, 20*time.Millisecond)
+	if err == nil {
+		t.Fatal("expected an error when the removed job never goes")
+	}
+	if len(mock.loadCalls) != 0 {
+		t.Errorf("expected 0 load calls while the job is still in launchd, got %d", len(mock.loadCalls))
 	}
 }
 

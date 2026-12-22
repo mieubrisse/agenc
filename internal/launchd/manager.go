@@ -3,6 +3,7 @@ package launchd
 import (
 	"bytes"
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -134,7 +135,13 @@ func VerifyLaunchctlAvailable() error {
 	return nil
 }
 
+// removeExitCodeNoSuchJob is how `launchctl remove` reports a label launchd does
+// not have (ESRCH). It prints nothing in that case, so there is no text to match.
+const removeExitCodeNoSuchJob = 3
+
 // RemoveJobByLabel removes a job by its label (unloads it from launchd).
+// It returns without waiting for the job's process to exit, and launchd keeps
+// the job, as IsLoaded reports, until it has.
 // This is useful for cleaning up orphaned jobs when the plist file no longer exists.
 func (m *Manager) RemoveJobByLabel(label string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
@@ -144,7 +151,8 @@ func (m *Manager) RemoveJobByLabel(label string) error {
 	output, err := cmd.CombinedOutput()
 	if err != nil {
 		// Ignore errors if the service is not found
-		if strings.Contains(string(output), "Could not find specified service") {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) && exitErr.ExitCode() == removeExitCodeNoSuchJob {
 			return nil
 		}
 		return stacktrace.Propagate(err, "failed to remove job %s: %s", label, string(output))

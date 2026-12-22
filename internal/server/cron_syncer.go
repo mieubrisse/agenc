@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/mieubrisse/stacktrace"
 
@@ -32,6 +33,10 @@ type CronSyncer struct {
 	manager         launchdManager
 	mu              sync.Mutex
 
+	// removalPollInterval and removalTimeout pace waitUntilRemoved.
+	removalPollInterval time.Duration
+	removalTimeout      time.Duration
+
 	// plistPATH is the PATH written into each cron plist: the PATH the
 	// user's shell returned at server start, sanitised but not merged with
 	// the server's inherited PATH (see SetPlistPATH). Empty means
@@ -43,6 +48,13 @@ type CronSyncer struct {
 // fallbackCronPATH is the PATH a cron plist carries when the user's shell
 // PATH is unknown (resolution failed, or shellPathMode is off).
 const fallbackCronPATH = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+
+const (
+	defaultRemovalPollInterval = 100 * time.Millisecond
+	// defaultRemovalTimeout leaves ample room for launchd to kill a job that
+	// ignores SIGTERM, which it did after about 5 seconds on macOS 27.
+	defaultRemovalTimeout = 30 * time.Second
+)
 
 // SetPlistPATH sets the PATH written into cron plists. Pass the PATH the
 // shell returned when started from a clean PATH (startShellPATHResolution
@@ -65,19 +77,18 @@ func (s *CronSyncer) plistPATHValue() string {
 
 // NewCronSyncer creates a new CronSyncer.
 func NewCronSyncer(agencDirpath string) *CronSyncer {
-	return &CronSyncer{
-		agencDirpath:    agencDirpath,
-		cronPlistPrefix: config.GetCronPlistPrefix(agencDirpath),
-		manager:         launchd.NewManager(),
-	}
+	return newCronSyncerWithManager(agencDirpath, launchd.NewManager())
 }
 
-// newCronSyncerWithManager creates a CronSyncer with a custom manager (for testing).
+// newCronSyncerWithManager creates a CronSyncer with the given manager (tests pass a mock).
 func newCronSyncerWithManager(agencDirpath string, manager launchdManager) *CronSyncer {
 	return &CronSyncer{
 		agencDirpath:    agencDirpath,
 		cronPlistPrefix: config.GetCronPlistPrefix(agencDirpath),
 		manager:         manager,
+
+		removalPollInterval: defaultRemovalPollInterval,
+		removalTimeout:      defaultRemovalTimeout,
 	}
 }
 
@@ -197,6 +208,9 @@ func (s *CronSyncer) syncCronJob(name string, cronCfg config.CronConfig, plistDi
 				if err := s.manager.RemoveJobByLabel(label); err != nil {
 					return stacktrace.Propagate(err, "failed to remove job '%s' during reload (both unload and remove failed)", name)
 				}
+				if err := s.waitUntilRemoved(label); err != nil {
+					return stacktrace.Propagate(err, "removed job '%s' during reload but did not load its new plist", name)
+				}
 			}
 			if err := s.manager.LoadPlist(plistPath); err != nil {
 				return stacktrace.Propagate(err, "failed to reload plist for '%s'", name)
@@ -219,6 +233,27 @@ func (s *CronSyncer) syncCronJob(name string, cronCfg config.CronConfig, plistDi
 	}
 
 	return nil
+}
+
+// waitUntilRemoved blocks until launchd no longer has the job. RemoveJobByLabel
+// returns before the job's process has exited, and until it has, launchd still
+// holds the label and refuses to load a new plist for it, which would leave the
+// cron not loaded at all.
+func (s *CronSyncer) waitUntilRemoved(label string) error {
+	deadline := time.Now().Add(s.removalTimeout)
+	for {
+		loaded, err := s.manager.IsLoaded(label)
+		if err == nil && !loaded {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return stacktrace.Propagate(err, "could not confirm within %v that launchd dropped job '%s'", s.removalTimeout, label)
+			}
+			return stacktrace.NewError("launchd still has job '%s' %v after its removal", label, s.removalTimeout)
+		}
+		time.Sleep(s.removalPollInterval)
+	}
 }
 
 // buildCronPlistXML constructs the launchd plist for a cron job and renders it

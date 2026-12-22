@@ -815,7 +815,7 @@ The server's cron syncer (`internal/server/cron_syncer.go`, `internal/launchd/`)
 - Disabled crons: plist is unloaded from launchd (but file remains)
 - Deleted crons: plist is unloaded and file is deleted
 - Crons without a UUID are skipped with a warning
-- **Content-comparison optimization:** the syncer generates plist XML in memory and compares it byte-for-byte against the existing file on disk (`bytes.Equal`). Writes and launchd reloads are skipped when content is unchanged. When content differs, the syncer writes the new file, unloads the old job, and reloads. This avoids unnecessary macOS notification popups from launchctl load/unload on every sync.
+- **Content-comparison optimization:** the syncer generates plist XML in memory and compares it byte-for-byte against the existing file on disk (`bytes.Equal`). Writes and launchd reloads are skipped when content is unchanged. When content differs, the syncer writes the new file, unloads the old job, and reloads. This avoids unnecessary macOS notification popups from launchctl load/unload on every sync. If the unload fails, it removes the job by label instead and waits until launchd has dropped it before loading the new file, because launchd refuses a load while the old job is still exiting.
 
 **Sync triggers:**
 - On server startup: full sync of all crons
