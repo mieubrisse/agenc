@@ -1,16 +1,19 @@
 // Package rex implements terminal.Backend on the Rex terminal multiplexer by
 // shelling out to the `rex` CLI. Pane IDs are Rex block IDs ("block:<uuid>"),
-// stored as Rex prints them. Sessions are matched by label, and a session with
-// no label is named by its ID. See docs/research/rex-capabilities-2026-12-12.md.
+// stored as Rex prints them. The pool session is found by its ID, so renaming
+// it does not lose it; other sessions are matched by label, and one with no
+// label is named by its ID. See docs/research/rex-capabilities-2026-12-12.md.
 package rex
 
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"unicode"
 
 	"github.com/mieubrisse/stacktrace"
@@ -23,6 +26,11 @@ type Backend struct {
 	poolSessionName string
 	logger          interface{ Printf(string, ...any) }
 
+	// poolID is the ID of the session last used as the pool, "" when none is
+	// known. poolIDFilepath keeps it across AgenC server restarts.
+	poolID         atomic.Value
+	poolIDFilepath string
+
 	// run executes rex and returns stdout only; a failure's error carries
 	// rex's stderr. The call is bounded by rexCallTimeout. Tests replace it.
 	run func(args ...string) ([]byte, error)
@@ -31,15 +39,17 @@ type Backend struct {
 	// replace it.
 	runStdin func(stdin []byte, args ...string) ([]byte, error)
 
-	// ensureMu serialises EnsureSession's check-then-create, which concurrent
-	// mission restores reach through CreatePoolWindow and EnsurePool.
+	// ensureMu serialises the check-then-create of EnsureSession and
+	// ensurePoolID, which concurrent mission restores reach.
 	ensureMu sync.Mutex
 }
 
-// NewBackend returns a Rex backend whose pool session is labelled poolSessionName.
-func NewBackend(poolSessionName string, logger interface{ Printf(string, ...any) }) *Backend {
-	return &Backend{
+// NewBackend returns a Rex backend that creates its pool session with the label
+// poolSessionName and records that session's ID in poolIDFilepath.
+func NewBackend(poolSessionName, poolIDFilepath string, logger interface{ Printf(string, ...any) }) *Backend {
+	b := &Backend{
 		poolSessionName: poolSessionName,
+		poolIDFilepath:  poolIDFilepath,
 		logger:          logger,
 		run: func(args ...string) ([]byte, error) {
 			return runRex(nil, args...)
@@ -48,6 +58,12 @@ func NewBackend(poolSessionName string, logger interface{ Printf(string, ...any)
 			return runRex(stdin, args...)
 		},
 	}
+	data, err := os.ReadFile(poolIDFilepath)
+	if err != nil && !os.IsNotExist(err) {
+		logger.Printf("rex: cannot read the pool session's ID, finding the pool by its label: %v", err)
+	}
+	b.poolID.Store(strings.TrimSpace(string(data)))
+	return b
 }
 
 func (b *Backend) Name() string { return "rex" }
@@ -158,6 +174,17 @@ func parseCreatedBlockID(data []byte) (string, error) {
 	return v.BlockIDs[0], nil
 }
 
+func parseCreatedSessionID(data []byte) (string, error) {
+	var v sessionInfo
+	if err := json.Unmarshal(data, &v); err != nil {
+		return "", stacktrace.Propagate(err, "cannot parse 'rex new --json' output")
+	}
+	if v.ID == "" {
+		return "", stacktrace.NewError("'rex new' returned no session ID")
+	}
+	return v.ID, nil
+}
+
 func parseBlockInspect(data []byte) (blockInspect, error) {
 	var v blockInspect
 	if err := json.Unmarshal(data, &v); err != nil {
@@ -190,8 +217,59 @@ func (b *Backend) RequireRunning() error {
 	return nil
 }
 
-// EnsurePool creates the pool session when no session carries its label.
-func (b *Backend) EnsurePool() error { return b.EnsureSession(b.poolSessionName) }
+// EnsurePool creates the pool session when there is none.
+func (b *Backend) EnsurePool() error {
+	_, err := b.ensurePoolID()
+	return err
+}
+
+// findPool returns the ID of the pool among sessions, or "" when none is the
+// pool. The recorded ID decides, because a label can be changed; Rex keeps a
+// session's ID across a rename and when it restores sessions after a server
+// restart. The label is used only when no session has the recorded ID: on the
+// first run after an upgrade, or when that session has gone.
+func (b *Backend) findPool(sessions []sessionInfo) string {
+	recorded := b.poolID.Load().(string)
+	labelled := ""
+	for _, s := range sessions {
+		if s.ID == recorded {
+			return s.ID
+		}
+		if labelled == "" && s.Label == b.poolSessionName {
+			labelled = s.ID
+		}
+	}
+	return labelled
+}
+
+// ensurePoolID returns the pool session's ID, creating the session when there
+// is none, and records the ID when it is new. Calls are serialised so
+// concurrent callers create one pool.
+func (b *Backend) ensurePoolID() (string, error) {
+	b.ensureMu.Lock()
+	defer b.ensureMu.Unlock()
+	sessions, err := b.listSessions()
+	if err != nil {
+		return "", err
+	}
+	id := b.findPool(sessions)
+	if id == "" {
+		out, err := b.rex("new", b.poolSessionName, "--json")
+		if err != nil {
+			return "", stacktrace.Propagate(err, "failed to create Rex pool session '%v'", b.poolSessionName)
+		}
+		if id, err = parseCreatedSessionID(out); err != nil {
+			return "", err
+		}
+	}
+	if id != b.poolID.Load().(string) {
+		b.poolID.Store(id)
+		if err := os.WriteFile(b.poolIDFilepath, []byte(id+"\n"), 0644); err != nil {
+			b.logger.Printf("rex: cannot record the pool session's ID; a renamed pool will be lost when the AgenC server restarts: %v", err)
+		}
+	}
+	return id, nil
+}
 
 // idPrefix starts every Rex session ID. SessionOfPane and LinkedSessions name
 // an unlabelled session by its ID, so a name with this prefix is an ID.
@@ -229,10 +307,11 @@ func (b *Backend) EnsureSession(name string) error {
 // block ID. The block is labelled "Mission Claude <windowName>".
 func (b *Backend) CreatePoolWindow(windowName, command string) (string, error) {
 	// Self-heal like tmux: the pool may have been killed since the server started.
-	if err := b.EnsurePool(); err != nil {
+	poolID, err := b.ensurePoolID()
+	if err != nil {
 		return "", err
 	}
-	out, err := b.rex("window", "new", "-s", b.poolSessionName, windowName, "--focus=false", "--json", "--", "sh", "-c", command)
+	out, err := b.rex("window", "new", "-s", poolID, windowName, "--focus=false", "--json", "--", "sh", "-c", command)
 	if err != nil {
 		return "", stacktrace.Propagate(err, "failed to create Rex pool window '%v'", windowName)
 	}
@@ -243,7 +322,7 @@ func (b *Backend) CreatePoolWindow(windowName, command string) (string, error) {
 	// Label the mission's own block so that, on a phone, it is obvious which
 	// pane runs the mission (#30). Best effort: the mission works unlabelled.
 	label := sanitizeLabel("Mission Claude " + windowName)
-	if _, err := b.rex("block", "rename", "-s", b.poolSessionName, blockID, "--", label); err != nil {
+	if _, err := b.rex("block", "rename", "-s", poolID, blockID, "--", label); err != nil {
 		b.logger.Printf("rex: cannot label block '%v' '%v': %v", blockID, label, err)
 	}
 	return blockID, nil
@@ -325,13 +404,9 @@ type sessionBlock struct {
 	session sessionInfo
 }
 
-// allBlocks lists every block in every session. A session whose window list
+// blocksIn lists every block in the given sessions. A session whose window list
 // fails is logged and skipped.
-func (b *Backend) allBlocks() ([]sessionBlock, error) {
-	sessions, err := b.listSessions()
-	if err != nil {
-		return nil, err
-	}
+func (b *Backend) blocksIn(sessions []sessionInfo) []sessionBlock {
 	var result []sessionBlock
 	for _, s := range sessions {
 		out, err := b.rex("window", "ls", "-s", s.ID, "--json")
@@ -348,7 +423,7 @@ func (b *Backend) allBlocks() ([]sessionBlock, error) {
 			result = append(result, sessionBlock{blockID: id, session: s})
 		}
 	}
-	return result, nil
+	return result
 }
 
 // ListMissionPanes returns every block in every session, so it includes every
@@ -358,10 +433,11 @@ func (b *Backend) allBlocks() ([]sessionBlock, error) {
 // `rex block call process` (the child PID) only when withPIDs is set, because
 // `rex block ls` carries none.
 func (b *Backend) ListMissionPanes(withPIDs bool) ([]terminal.PaneInfo, error) {
-	blocks, err := b.allBlocks()
+	sessions, err := b.listSessions()
 	if err != nil {
 		return nil, err
 	}
+	blocks := b.blocksIn(sessions)
 	var panes []terminal.PaneInfo
 	for _, blk := range blocks {
 		info := terminal.PaneInfo{PaneID: blk.blockID}
@@ -383,13 +459,14 @@ func (b *Backend) ListMissionPanes(withPIDs bool) ([]terminal.PaneInfo, error) {
 // LinkedSessions maps each block shown in a non-pool session to that session's
 // name. A Rex window lives in exactly one session, so each list has one entry.
 func (b *Backend) LinkedSessions() (map[string][]string, error) {
-	blocks, err := b.allBlocks()
+	sessions, err := b.listSessions()
 	if err != nil {
 		return map[string][]string{}, err
 	}
+	poolID := b.findPool(sessions)
 	result := make(map[string][]string)
-	for _, blk := range blocks {
-		if blk.session.Label == b.poolSessionName {
+	for _, blk := range b.blocksIn(sessions) {
+		if blk.session.ID == poolID {
 			continue
 		}
 		result[blk.blockID] = []string{blk.session.name()}
@@ -454,10 +531,11 @@ func (b *Backend) HideWindow(paneID, session string) error {
 		return nil
 	}
 	// Self-heal like tmux: the pool may have been deleted since startup.
-	if err := b.EnsurePool(); err != nil {
+	poolID, err := b.ensurePoolID()
+	if err != nil {
 		return err
 	}
-	return b.moveWindow(paneID, b.poolSessionName, false)
+	return b.moveWindow(paneID, poolID, false)
 }
 
 func (b *Backend) moveWindow(paneID, toSession string, focus bool) error {

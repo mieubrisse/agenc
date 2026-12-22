@@ -89,11 +89,11 @@ func TestConstructorsUseTheDeadline(t *testing.T) {
 	installFakeRexBinary(t, hangScript, hangTimeout)
 	calls := map[string]func() error{
 		"Backend.run": func() error {
-			_, err := NewBackend("pool", nil).run("block", "inspect", "block:x")
+			_, err := NewBackend("pool", "", nil).run("block", "inspect", "block:x")
 			return err
 		},
 		"Backend.runStdin": func() error {
-			_, err := NewBackend("pool", nil).runStdin([]byte("p"), "send", "-b", "block:x")
+			_, err := NewBackend("pool", "", nil).runStdin([]byte("p"), "send", "-b", "block:x")
 			return err
 		},
 		"Runner.run": func() error {

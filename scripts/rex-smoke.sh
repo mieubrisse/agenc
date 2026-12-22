@@ -26,7 +26,7 @@
 # test-env` if missing) with terminalBackend: rex, and touches only the two Rex
 # sessions labelled with this test env's namespace hash:
 #   agenc-<ns>       the caller session (where the user "is")
-#   agenc-<ns>-pool  AgenC's pool session
+#   agenc-<ns>-pool  AgenC's pool session (agenc-<ns>-pool-renamed during 6e)
 # Every other Rex session is left alone. Cleanup kills only those two, by the
 # ID that carries the exact label. Run `make test-env-clean` afterwards.
 #
@@ -190,9 +190,11 @@ if ! [[ "${ns}" =~ ^[0-9a-f]{8}$ ]]; then
 fi
 caller_label="agenc-${ns}"
 pool_label="agenc-${ns}-pool"
+renamed_pool_label="${pool_label}-renamed"
 work_dirpath="$(mktemp -d "${TMPDIR:-/tmp}/rex-smoke.XXXXXX")"
 mission_id=""
 mission2_id=""
+headless_id=""
 caller_id=""
 timeouts_filepath="${work_dirpath}/timeouts"
 : > "${timeouts_filepath}"
@@ -231,7 +233,7 @@ cleanup() {
     # The summary has already counted the run's timeouts.
     timeouts_filepath="${timeouts_filepath}.cleanup"
     local m
-    for m in "${mission_id}" "${mission2_id}"; do
+    for m in "${mission_id}" "${mission2_id}" "${headless_id}"; do
         [ -n "${m}" ] && { agenct mission stop "${m}" >/dev/null 2>&1 || true; }
     done
     # Side Draft deliberately keeps its draft file; this run's mission is new,
@@ -239,7 +241,7 @@ cleanup() {
     if [ -n "${short2:-}" ]; then rm -f "${TMPDIR:-/tmp}"/agenc-draft-"${short2}"-*.md; fi
     agenct server stop >/dev/null 2>&1 || true
     local label id
-    for label in "${caller_label}" "${pool_label}"; do
+    for label in "${caller_label}" "${pool_label}" "${renamed_pool_label}"; do
         for id in $(session_id_for_label "${label}"); do
             rexc kill "${id}" >/dev/null && echo "killed Rex session ${label} (${id})"
         done
@@ -256,7 +258,7 @@ cleanup() {
 trap cleanup EXIT
 
 # Leftovers from an earlier run carry this namespace's labels, so they are ours.
-for label in "${caller_label}" "${pool_label}"; do
+for label in "${caller_label}" "${pool_label}" "${renamed_pool_label}"; do
     for id in $(session_id_for_label "${label}"); do
         rexc kill "${id}" >/dev/null && echo "removed leftover Rex session ${label} (${id})"
     done
@@ -516,6 +518,34 @@ check "after pop the label starts with a status emoji ($(status_prefix "${caller
 new_pane="${popped_pane}"
 window_id="${popped_window}"
 new_wpid="${popped_wpid}"
+
+# ---------------------------------------------------------------------------
+# 6e. A renamed pool is still the pool, also after an AgenC server restart
+# ---------------------------------------------------------------------------
+echo "--- 6e. Renamed pool ---"
+rexc session rename "${pool_id}" "${renamed_pool_label}" >/dev/null
+check_eq "the pool session is renamed" "$(session_id_for_label "${renamed_pool_label}")" "${pool_id}"
+# The restarted server knows the pool only from the ID it recorded.
+agenct server stop >/dev/null
+check "server stopped with the pool renamed" not server_running
+headless_out="$(agenct mission new --blank --headless --no-focus 2>&1)"
+check_eq "headless mission new exits 0" "$?" "0"
+headless_short_id="$(printf '%s\n' "${headless_out}" | sed -n 's/^Created mission: \([0-9a-f]*\).*/\1/p' | head -1)"
+check_ne "headless mission new printed a short ID" "${headless_short_id}" ""
+headless_id="$(sqlite3 "${db_filepath}" "SELECT id FROM missions WHERE short_id = '${headless_short_id}'")"
+headless_pane_stored() { [ -n "$(mission_pane "${headless_id}")" ]; }
+wait_until 15 headless_pane_stored
+check_eq_nonempty "the new mission's window is in the renamed pool" "$(block_session "$(mission_pane "${headless_id}")")" "${pool_id}"
+in_caller detach_renamed "${agenc_test} mission detach ${short_id}"
+check_eq "mission detach exits 0 with the pool renamed" "$?" "0"
+check_eq "the detached window is in the renamed pool" "$(block_session "${new_pane}")" "${pool_id}"
+check_eq "no second pool was created" "$(session_id_for_label "${pool_label}")" ""
+in_caller attach_renamed "${agenc_test} mission attach ${short_id}"
+check_eq "after attach the block is back in the caller" "$(block_session "${new_pane}")" "${caller_id}"
+agenct mission stop "${headless_short_id}" >/dev/null
+check_eq "the headless mission stops" "$?" "0"
+rexc session rename "${pool_id}" "${pool_label}" >/dev/null
+check_eq "the pool has its own label again" "$(session_id_for_label "${pool_label}")" "${pool_id}"
 
 # ---------------------------------------------------------------------------
 # 7. Stop: the window goes

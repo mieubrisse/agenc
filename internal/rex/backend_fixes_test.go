@@ -64,7 +64,7 @@ func (f *concurrentFake) run(args ...string) ([]byte, error) {
 	case "new":
 		f.news++
 		f.sessions = append(f.sessions, args[2])
-		return nil, nil
+		return []byte(`{"session_id":"session:` + args[2] + `"}`), nil
 	}
 	return nil, fmt.Errorf("unexpected rex call: %v", args)
 }
@@ -73,7 +73,7 @@ func (f *concurrentFake) run(args ...string) ([]byte, error) {
 // pool once.
 func TestEnsureSessionSerialised(t *testing.T) {
 	f := &concurrentFake{}
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.run = f.run
 	var wg sync.WaitGroup
 	for i := 0; i < 16; i++ {

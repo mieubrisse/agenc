@@ -244,6 +244,8 @@ The `agenc-pool` tmux session is a background session that holds all wrapper win
 
 Sharing the user's tmux server is load-bearing rather than incidental: `link-window` cannot link a window across servers, so giving AgenC its own socket would break missions-as-windows. The pool session therefore lives in whichever server the user's terminal created.
 
+Under the Rex backend the pool is a Rex session, and `internal/rex/backend.go` finds it by session ID rather than by its `agenc-pool` label, so renaming it does not make AgenC create a second one. The ID is kept in `$AGENC_DIRPATH/server/rex-pool-session-id`, because the label no longer identifies a renamed pool after an AgenC server restart. Rex keeps a session's ID when it restores sessions after its own restart. When no session has the recorded ID, a session with the pool label is adopted (a pool made before the ID was recorded), and otherwise a new pool is created.
+
 ### AgenC never creates the tmux server
 
 `tmux new-session` starts the tmux server when none is running, and the invoking client process *becomes* that server. On macOS the kernel then fixes the TCC "responsible process" for every pane inside that server — the user's own interactive shells included — to whatever created it, for the life of the server. If AgenC creates it, the user's own terminal work is attributed to the `agenc` binary, which is ad-hoc/linker-signed and so cannot hold a permission grant across a rebuild; the visible result is the user's own `ls ~/Downloads` failing with `Operation not permitted`. The right owner is the terminal emulator, which is Developer ID signed with a stable designated requirement.
@@ -466,6 +468,7 @@ $AGENC_DIRPATH/
 │   ├── server.pid                         # Server process ID
 │   ├── server.log                         # Server log
 │   ├── requests.log                       # Structured HTTP request log (JSON lines)
+│   ├── rex-pool-session-id                # ID of the Rex backend's pool session (Rex backend only)
 │   └── server.sock                        # Unix socket for HTTP API (mode 0600)
 │
 ├── stash/                                     # Workspace snapshots (agenc stash push/pop)

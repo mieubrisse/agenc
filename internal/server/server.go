@@ -177,7 +177,7 @@ func newTerminalBackend(agencDirpath string, logger *log.Logger) terminal.Backen
 	switch backend {
 	case config.TerminalBackendRex:
 		logger.Printf("Terminal backend: rex")
-		return rex.NewBackend(poolSessionName, logger)
+		return rex.NewBackend(poolSessionName, config.GetRexPoolIDFilepath(agencDirpath), logger)
 	case "", config.TerminalBackendTmux:
 		return tmux.NewBackend(poolSessionName, logger)
 	default:

@@ -35,6 +35,7 @@ const (
 	RequestsLogFilename   = "requests.log"
 	ServerSocketFilename  = "server.sock"
 	ServerLockFilename    = "server.lock"
+	RexPoolIDFilename     = "rex-pool-session-id"
 	ConfigFilename        = "config.yml"
 
 	AgentDirname            = "agent"
@@ -172,6 +173,12 @@ func GetServerSocketFilepath(agencDirpath string) string {
 // singleton enforcement via flock.
 func GetServerLockFilepath(agencDirpath string) string {
 	return filepath.Join(agencDirpath, ServerDirname, ServerLockFilename)
+}
+
+// GetRexPoolIDFilepath returns the path to the file that records the ID of the
+// Rex backend's pool session.
+func GetRexPoolIDFilepath(agencDirpath string) string {
+	return filepath.Join(agencDirpath, ServerDirname, RexPoolIDFilename)
 }
 
 // GetServerRequestsLogFilepath returns the path to the server HTTP request log file.

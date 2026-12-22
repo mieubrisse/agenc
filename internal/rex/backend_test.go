@@ -43,7 +43,7 @@ func (f *fakeRex) run(args ...string) ([]byte, error) {
 }
 
 func newTestBackend(f *fakeRex) *Backend {
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.run = f.run
 	return b
 }
@@ -57,7 +57,7 @@ const (
 func TestCreatePoolWindowArgs(t *testing.T) {
 	f := &fakeRex{answers: map[string][]byte{
 		"--autostart=false ls --json": []byte(`{"sessions":[{"session_id":"session:p","label":"pool"}]}`),
-		"--autostart=false window new -s pool mission-1 --focus=false --json -- sh -c echo hi; sleep 1": fixture(t, "window-new.json"),
+		"--autostart=false window new -s session:p mission-1 --focus=false --json -- sh -c echo hi; sleep 1": fixture(t, "window-new.json"),
 	}}
 	id, err := newTestBackend(f).CreatePoolWindow("mission-1", "echo hi; sleep 1")
 	if err != nil {
@@ -66,14 +66,14 @@ func TestCreatePoolWindowArgs(t *testing.T) {
 	if id != "block:01a26bf5-6c09-7363-9ffd-6c61d6baf44e" {
 		t.Errorf("got block id %q", id)
 	}
-	want := []string{"--autostart=false", "window", "new", "-s", "pool", "mission-1", "--focus=false", "--json", "--", "sh", "-c", "echo hi; sleep 1"}
+	want := []string{"--autostart=false", "window", "new", "-s", "session:p", "mission-1", "--focus=false", "--json", "--", "sh", "-c", "echo hi; sleep 1"}
 	if len(f.calls) < 2 || !reflect.DeepEqual(f.calls[1], want) {
 		t.Errorf("argv = %v, want %v", f.calls, want)
 	}
 }
 
-const missionBlockWindowNewKey = "--autostart=false window new -s pool mission-1 --focus=false --json -- sh -c true"
-const missionBlockRenameKey = "--autostart=false block rename -s pool block:01a26bf5-6c09-7363-9ffd-6c61d6baf44e -- Mission Claude mission-1"
+const missionBlockWindowNewKey = "--autostart=false window new -s session:p mission-1 --focus=false --json -- sh -c true"
+const missionBlockRenameKey = "--autostart=false block rename -s session:p block:01a26bf5-6c09-7363-9ffd-6c61d6baf44e -- Mission Claude mission-1"
 
 func TestCreatePoolWindowLabelsTheBlock(t *testing.T) {
 	f := &fakeRex{answers: map[string][]byte{
@@ -180,7 +180,7 @@ func TestDestroyWindowAndEnsure(t *testing.T) {
 		"--autostart=false block inspect " + fixtureBlockID + " --json":                 []byte(`{"session_id":"` + fixtureSessionID + `","block":{"window_id":"` + fixtureWindowID + `"}}`),
 		"--autostart=false window close -s " + fixtureSessionID + " " + fixtureWindowID: nil,
 		"--autostart=false ls --json":                                                   fixture(t, "ls.json"),
-		"--autostart=false new pool":                                                    nil,
+		"--autostart=false new pool --json":                                             fixture(t, "new.json"),
 	}}
 	b := newTestBackend(f)
 	if err := b.DestroyWindow(fixtureBlockID); err != nil {
@@ -198,13 +198,13 @@ func TestDestroyWindowAndEnsure(t *testing.T) {
 		t.Fatal(err)
 	}
 	last := f.calls[len(f.calls)-1]
-	if !reflect.DeepEqual(last, []string{"--autostart=false", "new", "pool"}) {
+	if !reflect.DeepEqual(last, []string{"--autostart=false", "new", "pool", "--json"}) {
 		t.Errorf("EnsurePool last call = %v", last)
 	}
 }
 
 func TestQueriesDegradeWhenRexFails(t *testing.T) {
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.run = func(args ...string) ([]byte, error) { return nil, errors.New("boom") }
 	if b.PaneExists("block:x") {
 		t.Error("PaneExists should be false")
@@ -228,9 +228,9 @@ func TestQueriesDegradeWhenRexFails(t *testing.T) {
 
 func TestCreatePoolWindowEnsuresPoolFirst(t *testing.T) {
 	f := &fakeRex{answers: map[string][]byte{
-		"--autostart=false ls --json": []byte(`{"sessions":[{"session_id":"session:w","label":"work"}]}`),
-		"--autostart=false new pool":  nil,
-		"--autostart=false window new -s pool m --focus=false --json -- sh -c true": fixture(t, "window-new.json"),
+		"--autostart=false ls --json":       []byte(`{"sessions":[{"session_id":"session:w","label":"work"}]}`),
+		"--autostart=false new pool --json": []byte(`{"session_id":"session:p"}`),
+		"--autostart=false window new -s session:p m --focus=false --json -- sh -c true": fixture(t, "window-new.json"),
 	}}
 	if _, err := newTestBackend(f).CreatePoolWindow("m", "true"); err != nil {
 		t.Fatal(err)
@@ -275,13 +275,13 @@ func TestHideWindowMovesToPoolAfterEnsure(t *testing.T) {
 	f := &fakeRex{answers: map[string][]byte{
 		inspectW1:  inspectJSON("session:w", "window:x"),
 		lsPoolWork: poolWorkSessions,
-		"--autostart=false window move window:x -s session:w --to pool": nil,
+		"--autostart=false window move window:x -s session:w --to session:p": nil,
 	}}
 	if err := newTestBackend(f).HideWindow("block:w1", "work"); err != nil {
 		t.Fatal(err)
 	}
 	last := f.calls[len(f.calls)-1]
-	want := []string{"--autostart=false", "window", "move", "window:x", "-s", "session:w", "--to", "pool"}
+	want := []string{"--autostart=false", "window", "move", "window:x", "-s", "session:w", "--to", "session:p"}
 	if !reflect.DeepEqual(last, want) {
 		t.Errorf("last argv = %v, want %v", last, want)
 	}
@@ -513,7 +513,7 @@ func contains(list []string, s string) bool {
 }
 
 func respawnBackend(f *respawnFake) *Backend {
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.run = f.run
 	return b
 }
@@ -666,7 +666,7 @@ func TestRexPasteSendsJSONOnStdin(t *testing.T) {
 	text := "say \"hi\"\nsecond line --flag $(rm -rf x) 'q'"
 	var gotArgs []string
 	var gotStdin []byte
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.runStdin = func(stdin []byte, args ...string) ([]byte, error) {
 		gotArgs, gotStdin = args, stdin
 		return []byte("{}"), nil
@@ -701,7 +701,7 @@ func TestRexPasteSendsJSONOnStdin(t *testing.T) {
 }
 
 func TestRexPasteRefusesNonBlockPane(t *testing.T) {
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.runStdin = func([]byte, ...string) ([]byte, error) { t.Fatal("rex must not run"); return nil, nil }
 	if err := b.Paste("42", "x"); err == nil {
 		t.Fatal("expected an error for a non-block pane ID")
@@ -710,7 +710,7 @@ func TestRexPasteRefusesNonBlockPane(t *testing.T) {
 
 func TestRexPasteStripsBracketedPasteMarkers(t *testing.T) {
 	var gotStdin []byte
-	b := NewBackend("pool", nopLogger{})
+	b := NewBackend("pool", "", nopLogger{})
 	b.runStdin = func(stdin []byte, args ...string) ([]byte, error) {
 		gotStdin = stdin
 		return []byte("{}"), nil

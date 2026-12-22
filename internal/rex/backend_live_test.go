@@ -50,7 +50,7 @@ func TestLiveRespawn(t *testing.T) {
 	session := fmt.Sprintf("agenc-task4b-%06d", rand.Intn(1000000))
 	dir := t.TempDir()
 	oldFile, newFile := filepath.Join(dir, "old.txt"), filepath.Join(dir, "new.txt")
-	b := NewBackend(session, testLogger{t})
+	b := NewBackend(session, filepath.Join(t.TempDir(), "pool-id"), testLogger{t})
 	defer func() {
 		out, err := exec.Command("rex", "--autostart=false", "kill", session).CombinedOutput()
 		t.Logf("cleanup: rex kill %s: err=%v out=%s", session, err, strings.TrimSpace(string(out)))
