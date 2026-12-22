@@ -38,11 +38,11 @@ Target Market (Starting Hypothesis)
 **Who:** Tech-comfortable, non-terminal users. They live in apps — Notion, Google Docs, Slack, Figma, Todoist — and are fluent with technology, but they don't use the terminal and aren't writing code.
 
 **Example personas (from market research):**
-- **Dan** — marketer at an autonomous driving startup, previously at a devtools company. Writes stories for professional companies. Sees the value of AI agent teams clearly but hasn't tried agentic tools because setup pain exceeds perceived value.
-- **An investor** — running her own fund. Needs leverage across deal flow, research, communications, and portfolio management. Comfortable with spreadsheets and Notion but won't touch a CLI.
-- **A product designer** — working at a SaaS company. Uses Figma, Notion, Slack daily. Wants AI to handle repetitive design system tasks, documentation, and research.
+- **A marketer** — sees the value of AI agent teams clearly but hasn't tried agentic tools because setup pain exceeds perceived value.
+- **An investor** — needs leverage across deal flow, research, communications, and portfolio management. Comfortable with spreadsheets and Notion but won't touch a CLI.
+- **A product designer** — uses Figma, Notion, Slack daily. Wants AI to handle repetitive design system tasks, documentation, and research.
 
-**Key insight from Dan:** "I don't see enough value to overcome the pain." These users have the imagination for AI agent teams — they get it instantly. But the activation energy to set it up and make it work is too high. The product must collapse that gap.
+**Key insight:** for these users, the perceived value does not yet outweigh the pain of setting up. They have the imagination for AI agent teams — they get it instantly. But the activation energy to set it up and make it work is too high. The product must collapse that gap.
 
 **What they want:**
 - Use "off-the-shelf" agents, then customize them to their needs
@@ -72,9 +72,9 @@ Competitive Landscape (Starting Context)
 
 **Known competitors (from market research sessions):**
 
-- **OpenClaw** — general-purpose agent launcher. Criticized for: security concerns ("The things that'd be valuable, I wouldn't want to open to an agent"), too much friction ("install this, get a Mac mini, get a VPC..."), too general-purpose ("solves a bunch of niches poorly"), no accountability structure, no shared curated context. Dan's critique: "You haven't made your AI agents better — you've just added more contexts."
-- **Cowork** — noted for handling MCP setup well (a key friction point Dan flagged)
-- **Monarch Money** — criticized as passive dashboard. Khan: "The version I want is, we're going to sit down on Mondays to talk about your money. It'd book time on your calendar."
+- **OpenClaw** — general-purpose agent launcher. Criticized for: security concerns, too much friction to set up, being too general-purpose to serve any one niche well, no accountability structure, no shared curated context. It adds contexts without making the agents better.
+- **Cowork** — noted for handling MCP setup well (a key friction point)
+- **Monarch Money** — a passive dashboard, where some users want an active companion that initiates.
 
 **Gastown** (steveyegge/gastown) — Multi-agent orchestration for scaling 20-50+ coding agents. Has merge queues (Refinery), health monitoring (Witness), persistent agent identity, and git-backed work tracking (Beads). Deeply code-focused. Gastown bets that the bottleneck is *coordination at scale* — reliability through redundancy and oversight. AgenC bets that the bottleneck is *agents don't know enough about how you work* — reliability through learning. These are fundamentally different bets. Gastown agents don't get smarter; they get replaced. AgenC agents get smarter. Gastown will never serve non-developer users. **Do not position AgenC against Gastown** — doing so puts us in Gastown's frame and makes us look like "simpler Gastown" rather than a different category.
 
@@ -89,19 +89,19 @@ This section should be expanded into `strategy/competitive-landscape.md` with de
 Market Research Signals
 -----------------------
 
-**Dan (marketer, 2026-02-26):**
+**A marketer:**
 - Use cases: Personal CRM (voice note → structured record), AI personal trainer, team of agents for unfinished projects
-- Key quote: "How do you make your AI agents a DURABLE team?" vs. chat interfaces where context rots
-- Key quote: "Even if it's not doing things quite right, you can tune it to make it work for you"
+- Wants the improvements made to agents to last, vs. chat interfaces where context rots
+- Accepts a starting point that isn't quite right, if it can be tuned to fit
 
-**Khan (advisor, Palantir background, 2026-02-27):**
-- Emphasis on moats and data assets — "build a data asset that can't be replicated"
-- Strong recommendation to niche down — "Platform isn't the thing you sell. You sell a niche solution."
-- Trust as recurring theme — "trust-but-verify contributes to a bunch of cognitive overhead"
-- Agent-as-active-companion — "I want an active companion in my life that doesn't feel invasive"
-- Both Khan and Dan independently: download experts and customize, don't build from scratch
+**An advisor:**
+- Emphasis on moats and data assets
+- Strong recommendation to niche down: sell a niche solution, not a platform
+- Trust as recurring theme — having to verify everything is itself overhead
+- Agent-as-active-companion, not a passive tool
+- From both conversations, independently: download experts and customize, don't build from scratch
 
-**Ghani (developer, 2026-03-05):**
+**A developer:**
 - Confirmed that most developers are not leveraging skills nearly as much as they should be
 - Validates the skills bet — even technical users underuse this capability, suggesting massive untapped value in making skills easier to create, discover, and share
 

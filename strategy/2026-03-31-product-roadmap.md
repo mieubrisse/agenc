@@ -87,7 +87,7 @@ What Doesn't Work Well (Current AgenC)
 - **Prompt injection risk** — with agents on the local machine, a bad actor could control the agent.
 
 ### Interface/Workflow Layer
-- **Tmux learning curve** — too steep for most people, including fairly technical users (Aaron, Omar). Copy mode is confusing. Even the founder finds aspects annoying.
+- **Tmux learning curve** — too steep for most people, including fairly technical users. Copy mode is confusing. Even the founder finds aspects annoying.
 - **Session hoarding** — hard to background work and find it later, so users keep too many sessions open, leading to overwhelm. Reboots lose the mental map of in-flight work.
 - **No annotation workflow** — no good way to "annotate Claude's response with comments." The side-pane Vim approach is painful.
 - **MCP server overhead** — per-session MCP server processes require 1Password auth, startup time, and RAM for each mission. Wish MCP servers behaved like shared services or CLIs.
@@ -124,9 +124,9 @@ This is encoded as the `funnel-analysis` skill for weekly review.
 ### Early User Data (as of 2026-03-31)
 
 Three onboarding sessions conducted:
-- **Omar** — technically smart, FIRE'd, returning to Claude. Liked it, but tmux was a sticking point.
-- **Pedro** — smart but non-technical consultant, no command line experience. Tmux was a hard blocker.
-- **Yannik** — technical software consultant, heavy Claude user. Liked the promise, but friction points and tmux learning curve.
+- **A technical user returning to Claude** — liked it, but tmux was a sticking point.
+- **A non-technical user with no command line experience** — tmux was a hard blocker.
+- **A technical user who uses Claude heavily** — liked the promise, but friction points and tmux learning curve.
 
 **Key finding:** Tmux is a universal sticking point across all user types.
 
