@@ -759,6 +759,15 @@ check_eq "detachMission exits 0" "$?" "0"
 wait_until 15 not window_in_session "${caller_id}" "${window2}"
 check "detachMission took the mission's window out of the caller" not window_in_session "${caller_id}" "${window2}"
 
+# Pressed again, now in the pool, it has nowhere to move the window: the person
+# must see why, and the window must stay (#142).
+detach_pool_id="$(block_session "${pane2}")"
+rexc do "${agenc_lua_filepath}" --action agenc_run command=detachMission -s "${detach_pool_id}" -b "${pane2}" \
+    >/dev/null 2>"${work_dirpath}/detach_in_pool.err"
+check_eq "detachMission pressed in the pool exits 1" "$?" "1"
+check "it says the mission is already in the pool" text_has "$(cat "${work_dirpath}/detach_in_pool.err")" 'already in the pool session'
+check_eq_nonempty "the mission's window stayed in the pool" "$(block_session "${pane2}")" "${detach_pool_id}"
+
 # Attach Mission (#92): agenc rex attach-mission, as the generated Lua runs it,
 # attaches the detached mission into the calling block's session and prints
 # where its tab landed. The window_id must be the mission's own window, now

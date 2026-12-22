@@ -94,7 +94,7 @@ Current endpoints:
 - `POST /missions` — create a new mission (DB record, directory, wrapper spawn in pool)
 - `PATCH /missions/{id}` — update mission fields (config_commit, session_name, prompt, tmux_pane)
 - `POST /missions/{id}/attach` — ensure wrapper running (lazy start), link the pool window into the tmux session named by the request body's `tmux_session`
-- `POST /missions/{id}/detach` — unlink the mission's pool window from the caller's `tmux_session`, falling back to every session the window is linked into when the caller's session does not hold it (wrapper keeps running)
+- `POST /missions/{id}/detach` — unlink the mission's pool window from the caller's `tmux_session`, falling back to every session the window is linked into when the caller's session does not hold it (wrapper keeps running; a mission already pool-only is a no-op, or a 409 when the caller is in the pool itself)
 - `POST /missions/{id}/stop` — stop a mission's wrapper process and clean up pool window
 - `DELETE /missions/{id}` — stop wrapper, clean up pool window and directory, delete from DB
 - `POST /missions/{id}/reload` — in-place reload via the terminal backend's `RespawnPane` (tmux: respawn-pane)

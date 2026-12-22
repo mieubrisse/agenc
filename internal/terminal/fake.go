@@ -131,6 +131,9 @@ func (f *Fake) PaneInSession(paneID, session string) bool {
 	if err := f.call("PaneInSession"); err != nil {
 		return false
 	}
+	if session == f.PoolName {
+		return f.pool[paneID]
+	}
 	return f.sessions[session][paneID]
 }
 

@@ -71,6 +71,8 @@ flowchart TB
     Y -->|"Detach Mission"| P
 ```
 
+Work in a session of your own, not in the pool: "Detach Mission" pressed in the pool has nowhere to move the tab, so it says the mission is already there.
+
 You can rename the pool session: AgenC recognises it by its Rex session ID, not its name. If you close it, AgenC makes a new one, named `agenc-pool` again.
 
 A mission you started yourself runs until you stop, archive or remove it. Only unattended missions (started with `--headless`, or by a cron job) are stopped by the idle timeout, after Claude has been idle for 30 minutes.
