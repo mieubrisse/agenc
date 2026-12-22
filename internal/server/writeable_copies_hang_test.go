@@ -184,6 +184,14 @@ func (g *outageGit) setDown(isDown bool) {
 	g.isDown = isDown
 }
 
+// sawOverlap reports whether two fetches ever ran at once in one copy. The
+// worker may still be fetching when a test asks, so it reads under the lock.
+func (g *outageGit) sawOverlap() bool {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.hasOverlapped
+}
+
 // Run on a fake clock, against the real worker, sweep and watchdog. With more
 // than a couple of copies, fetches that hang one after another would leave each
 // copy unvisited for longer than fetchFailureMaxGap and syncStallGrace.
@@ -233,7 +241,7 @@ func TestReconcileWorker_FetchesThatHangInSeveralCopies(t *testing.T) {
 						t.Errorf("%s: expected no notification after the outage, got %d", repoName, n-outage.wantNotifications)
 					}
 				}
-				if gc.hasOverlapped {
+				if gc.sawOverlap() {
 					t.Error("expected one pass at a time in each copy")
 				}
 			})
