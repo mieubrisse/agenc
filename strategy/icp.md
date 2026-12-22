@@ -9,7 +9,7 @@ AgenC's target user is a **technical professional who wants to systematize their
 ### Demographics
 
 - Software engineer, technical founder, or technically-oriented knowledge worker
-- Often **working for themselves** — independent consultants, retired engineers building personal projects, solo founders, or freelancers. They have autonomy over their tools and workflow, and they're optimizing their own productivity rather than fitting into a team's existing stack. (Omar: retired engineer building websites, games, garden planning. Yannik: solo knowledge worker with exobrain. Kevin: solo founder.)
+- Often **working for themselves** — independent consultants, engineers building personal projects, solo founders, or freelancers. They have autonomy over their tools and workflow, and they're optimizing their own productivity rather than fitting into a team's existing stack.
 - Comfortable writing code and working in a terminal
 - Uses Vim (or Vim keybindings) as their primary editing paradigm
 - **Not** familiar with tmux — this is a new tool for them, not a comfortable home
@@ -66,9 +66,9 @@ Tech-comfortable knowledge workers who are **not** terminal users or developers.
 
 ### Validated Signals
 
-- **May** (PMM, personal Claude subscriber, March 2026 interview): Independently built end-of-day meta-refinement loops with Claude. Needs prioritization, not execution. Wants a personal assistant ("April") for thought capture, categorization (P0-P3), and calendar integration. Expressed feature fatigue and overwhelm.
-- **Dan** (marketer, earlier market research): Tech-comfortable non-terminal user who sees value in AI-augmented personal workflows.
-- **Khan** (advisor, earlier market research): Wants "an active companion in my life that doesn't feel invasive." Framed the need as relational, not transactional.
+- **Non-technical power users of chat assistants**: refine their own instructions over time, and need prioritization, not execution. They want a personal assistant for thought capture, categorization and calendar integration, and feel overwhelmed by the pace of new features.
+- **Marketers**: tech-comfortable, non-terminal, and see value in AI-augmented personal workflows.
+- **Advisors**: want a companion that is active without being invasive. The need is relational, not transactional.
 
 ### Key Differences from Phase 1
 
@@ -82,8 +82,8 @@ Tech-comfortable knowledge workers who are **not** terminal users or developers.
 
 ### What Carries Over
 
-The "Inputs Not Outputs" philosophy is universal — validated across both technical (Omar, Charles) and non-technical (May) users. The meta-refinement loop (refine instructions → better AI interactions → compound over time) is independently invented by users in both segments. This is the connective tissue between Phase 1 and Phase 2.
+The "Inputs Not Outputs" philosophy is universal — validated across both technical and non-technical users. The meta-refinement loop (refine instructions → better AI interactions → compound over time) is independently invented by users in both segments. This is the connective tissue between Phase 1 and Phase 2.
 
 ### What's Different
 
-Phase 2 users need **prioritization, not execution**. May's core unmet need: "I don't have a good enough algorithm for structuring everything that's in my head into a logical, tactical manner." This is a different product category — closer to a life coach than a coding assistant. The product form factor likely shifts from CLI to mobile/chat.
+Phase 2 users need **prioritization, not execution**: help structuring what is in their heads into an order they can act on. This is a different product category — closer to a life coach than a coding assistant. The product form factor likely shifts from CLI to mobile/chat.

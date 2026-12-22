@@ -47,13 +47,13 @@ Tech-comfortable, non-terminal users. They live in apps — Notion, Google Docs,
 
 **Example personas:**
 
-- **Dan** — marketer at an autonomous driving startup, previously at a devtools company. Writes stories for professional companies. Sees the value of AI agent teams clearly, but hasn't tried any agentic tools because setup pain exceeds perceived value.
-- **An investor** — running her own fund. Needs leverage across deal flow tracking, research, communications, and portfolio management. Comfortable with spreadsheets and Notion but won't touch a CLI.
-- **A product designer** — working at a SaaS company. Uses Figma, Notion, Slack daily. Wants AI to handle repetitive design system tasks, documentation, and research synthesis.
+- **A marketer** — sees the value of AI agent teams clearly but hasn't tried agentic tools because setup pain exceeds perceived value.
+- **An investor** — needs leverage across deal flow, research, communications, and portfolio management. Comfortable with spreadsheets and Notion but won't touch a CLI.
+- **A product designer** — uses Figma, Notion, Slack daily. Wants AI to handle repetitive design system tasks, documentation, and research.
 
-**Key insight from Dan:** "I don't see enough value to overcome the pain." These users have the imagination for AI agent teams — they get it instantly. But the activation energy to set it up and make it work is too high. The product must collapse that gap.
+**Key insight:** for these users, the perceived value does not yet outweigh the pain of setting up. They have the imagination for AI agent teams — they get it instantly. But the activation energy to set it up and make it work is too high. The product must collapse that gap.
 
-**What they want (from Dan's feedback):**
+**What they want:**
 
 - Use "off-the-shelf" agents, then customize them to their needs
 - Hook up to all their existing systems (Notion, Google Drive, CRM, etc.)
@@ -200,7 +200,7 @@ This is where the "guardrails" half of the trust equation lives. Visibility into
 
 ### Note: agent-initiated work
 
-Khan's feedback (2026-02-27) highlighted that agents should be able to initiate, not just wait — e.g., an agent that books time on the user's calendar and walks them through their finances, rather than requiring the user to visit a dashboard. This connects to the "Background work" design principle (cron-like scheduling). Implementation priority: cron/scheduling support is a prerequisite for agent-initiated workflows.
+Agents should be able to initiate, not just wait — e.g., an agent that books time on the user's calendar and walks them through their finances, rather than requiring the user to visit a dashboard. This connects to the "Background work" design principle (cron-like scheduling). Implementation priority: cron/scheduling support is a prerequisite for agent-initiated workflows.
 
 ### Key insight
 
@@ -211,7 +211,7 @@ The current AgenC is heavily oriented around this subsystem and has strong found
 - What's the interface? A native app? A web app? Keeping tmux but wrapping it in a GUI?
 - How do off-the-shelf agent templates work? A marketplace? Curated starter packs? Community-contributed?
 - How does the user monitor agent work without being overwhelmed? Push notifications? A feed? Email summaries?
-- What does painless MCP setup look like for non-technical users? (Dan flagged this as a key friction point, and Cowork handles this well)
+- What does painless MCP setup look like for non-technical users? (A key friction point, and Cowork handles this well)
 
 
 Subsystem: Learn & Refine
@@ -230,9 +230,9 @@ This is the compounding engine — the thing that makes the system get exponenti
 - **Inputs Not Outputs**: when an agent produces bad work, the fix goes into the system (the prompt, the context, the knowledge base), not into the individual output. Every correction becomes durable.
 - **Friction surfacing**: the system should proactively scan agent sessions for friction points — places where the agent got stuck, made wrong assumptions, asked for help, or produced subpar results — and surface these to the user as improvement opportunities.
 - **Easy review and approval**: the user sees a suggestion ("Agent X struggled with invoicing because it didn't know your payment terms are Net 30. Add this to your knowledge base?") and approves or rejects with one tap. The system handles the plumbing.
-- **Instant visible improvement**: when the user provides feedback or approves a refinement, they should see it take effect immediately in subsequent agent behavior. This is what Dan described: "When I deliver feedback, see that it really DID action on the feedback." Trust is built through visible, instant results.
+- **Instant visible improvement**: when the user provides feedback or approves a refinement, they should see it take effect immediately in subsequent agent behavior. Trust is built through visible, instant results.
 - **Response markup**: the user needs to be able to mark up agent responses directly — highlight sections, add annotations, flag problems. This is the natural feedback gesture: you see something wrong, you point at it and say what's wrong. The system should capture these markups and translate them into durable improvements. This is far more intuitive than asking users to write abstract feedback after the fact.
-- **Durable refinements**: improvements persist across sessions and across agents. Dan's key framing: "How do you make your AI agents a DURABLE team?" vs. chat interfaces where context rots and refinements evaporate.
+- **Durable refinements**: improvements persist across sessions and across agents, vs. chat interfaces where context rots and refinements evaporate.
 - **Background learning**: the system should be able to do proactive learning — scanning completed sessions, identifying patterns of friction, and queuing up suggested improvements — without requiring the user to manually review every session.
 - **Side-chat for live learning**: at any point during a conversation where the user hits friction, they should be able to open a side-chat dedicated to analyzing the current conversation and rolling learnings back into the system. Implementation: the user forks the conversation into a new mission, or starts a new mission that references the original mission where friction is happening. The side-chat agent can read the original conversation, identify what went wrong, and propose system improvements. Critically, the side-chat should be a regular mission — not a special-cased feature. This means if the user hits friction in the side conversation itself, they can open a side-side conversation to roll back even more learnings. It's turtles all the way down, and the system handles it naturally because every level is just another mission. This also means side-chats get all the same capabilities as any other mission: learning capture, response markup, background learning, etc.
 
@@ -244,7 +244,7 @@ This is the "continued obedience" half of the trust equation, and the engine tha
 
 The learning subsystem is what differentiates this product from "just another agent launcher." It's also the hardest to build well. The current approach (Claude config files, skills, CLAUDE.md) works for technical users who understand prompt engineering. For non-technical users, the learning needs to happen behind an abstraction — they provide feedback in natural language, and the system translates it into durable system improvements.
 
-Dan's comparison to OpenClaw is instructive: "With OpenClaw, you haven't made your AI agents better — you've just added more contexts." The value prop is that this system makes agents genuinely, durably better over time.
+The comparison to OpenClaw is instructive: adding contexts does not make agents better. The value prop is that this system makes agents genuinely, durably better over time.
 
 ### Open questions
 
@@ -298,7 +298,7 @@ This is not optional supplementary content. It's a core subsystem because the pr
 Beachhead Use Case: Personal CRM
 ---------------------------------
 
-Both Dan and Khan independently converged on the same advice: niche down hard on one use case, get supergood at it, then expand. Khan: "Platform isn't the thing you sell. You sell a niche solution, and then the platform lets you scale quickly across verticals."
+Early market research converged on the same advice: niche down hard on one use case, get supergood at it, then expand. A niche solution is what sells; the platform is what lets it scale across verticals.
 
 **Personal CRM is the beachhead.** It was chosen because it satisfies all the criteria:
 
@@ -309,60 +309,60 @@ Both Dan and Khan independently converged on the same advice: niche down hard on
 - **Demoable in 30 seconds**: "Record a voice note about someone you met → see it turn into a structured contact record with follow-ups" is immediately compelling
 - **Natural expansion path**: once the user trusts the system with contacts and follow-ups, expanding to email drafting, calendar management, and other domains feels like a natural next step
 
-**The download-and-customize model**: users don't want to build their CRM agent from scratch. They want to download a Good Enough version — essentially a pre-built agent skill/template that knows how to manage contacts, process voice notes, track interactions, and surface follow-ups — and then customize it to their style. "The kicker is, even if it's not doing things quite right, you can tune it to make it work for you" (Dan). The product should ship with this CRM agent as a ready-to-use starting point, and the learning loop handles the customization over time.
+**The download-and-customize model**: users don't want to build their CRM agent from scratch. They want to download a Good Enough version — essentially a pre-built agent skill/template that knows how to manage contacts, process voice notes, track interactions, and surface follow-ups — and then customize it to their style. The product should ship with this CRM agent as a ready-to-use starting point, and the learning loop handles the customization over time.
 
 
-Dan's Use Cases (Reference)
+Anchor Use Cases (Reference)
 ----------------------------
 
-From the 2026-02-26 market research session with Dan (marketer, autonomous driving startup, ex-devtools):
+From early market research:
 
 - **Personal CRM**: make a voice note after meeting someone → gets categorized and recorded → when you pull up a person, you see all past interactions and context
-- **Hevy personal trainer**: an AI trainer that improves to exactly your style over time. "And the kicker is, even if it's not doing things quite right, you can tune it to make it work for you."
-- **Unfinished projects**: "I'd like to have a team of agents that helps me work on my unfinished projects"
+- **Personal trainer**: an AI trainer that improves to exactly your style over time.
+- **Unfinished projects**: a team of agents that helps work through unfinished personal projects
 
 These are good anchor use cases because they're concrete, relatable, and demonstrate the full loop (capture → organize → delegate → learn).
 
 
-Khan's Feedback (Reference)
-----------------------------
+Moats, Niche and Trust (Reference)
+----------------------------------
 
-From the 2026-02-27 product sync with Khan (friend/advisor, Palantir background, thinks deeply about moats and platform strategy):
+Points from an early product discussion:
 
 **On moats and data assets:**
-- Thinks heavily about moats through a Palantir lens — "atom moats" (physical businesses, robots) and data asset moats (e.g., Notion's accumulated user data)
-- "You need to build a data asset that can't be replicated" — by having a product and a distribution channel to drive people through it
-- Palantir's moats: connections inside government (distribution), reputation (trust), accumulated organizational memory from working with clients
-- Khan frames this as "ontology" — a structured model that makes agent interactions useful. Counterpoint: people want to "take the best, leave the rest" from experts, not be governed by a single universal model. The resolution may be: shared knowledge structures as default starting points, heavy customization as the user experience.
-- **Domain expertise as moat** — an Anthropic hackathon proved this: three non-developers (a lawyer, a cardiologist, a road technician) beat 500 competitors by bringing deep domain knowledge to boring, invisible problems. The boringness itself is the moat — VCs ignore these sectors and AI entrepreneurs skip them, but the users are desperate. This reinforces Khan's data-asset framing: the accumulated domain context that lives in users' heads (and that this product helps extract) is itself an unreplicable asset. See journal entry: `ai-domain-expertise-beats-coding~2026-03-01_15-00-00~ai,strategy,insight.md`
+- Moats worth considering: physical businesses ("atom moats") and data assets, such as a product's accumulated user data
+- A data asset that can't be replicated comes from having a product and a distribution channel to drive people through it
+- Other moats: distribution, reputation (trust), and accumulated organizational memory from working with clients
+- One framing is "ontology" — a structured model that makes agent interactions useful. Counterpoint: people want to "take the best, leave the rest" from experts, not be governed by a single universal model. The resolution may be: shared knowledge structures as default starting points, heavy customization as the user experience.
+- **Domain expertise as moat** — an Anthropic hackathon proved this: three non-developers (a lawyer, a cardiologist, a road technician) beat 500 competitors by bringing deep domain knowledge to boring, invisible problems. The boringness itself is the moat — VCs ignore these sectors and AI entrepreneurs skip them, but the users are desperate. This reinforces the data-asset framing: the accumulated domain context that lives in users' heads (and that this product helps extract) is itself an unreplicable asset. See journal entry: `ai-domain-expertise-beats-coding~2026-03-01_15-00-00~ai,strategy,insight.md`
 
 **On niching down:**
-- "Platform isn't the thing you sell. You sell a niche solution, and then the platform lets you scale quickly across verticals."
-- Strongly recommended a concierge test: personally handle 5-10 friends' tasks using AgenC to discover real friction
-- Analysis of the concierge suggestion: full concierge (email, calendar access) faces the exact trust barrier the product aims to solve — friends wouldn't hand that over. But a narrow concierge (Personal CRM management for a few friends) could work and would validate the beachhead use case.
+- Sell a niche solution first; the platform then lets it scale quickly across verticals
+- A concierge test is worth considering: personally handle 5-10 people's tasks using AgenC to discover real friction
+- Analysis of the concierge suggestion: full concierge (email, calendar access) faces the exact trust barrier the product aims to solve — people wouldn't hand that over. But a narrow concierge (Personal CRM management for a few people) could work and would validate the beachhead use case.
 
 **On trust (recurring theme):**
-- "My default is trust-but-verify, but that contributes to a bunch of cognitive overhead. If I could trust more..."
-- "A properly-curated agent should be MORE trustworthy than humans, theoretically" — noting that even his accountants, trainers, and doctors make mistakes
+- Trust-but-verify carries cognitive overhead; more trust would remove it
+- A properly curated agent could in theory be more trustworthy than a human, since human experts make mistakes too
 - "Trust-but-verify" implicitly requires visibility into what agents are doing + the ability to slowly release control — exactly the product thesis
-- On OpenClaw: "It's not smart enough to get things right, that I would trust it. Why would I trust that it does the right thing?"
+- On OpenClaw: users don't yet trust it to get things right
 
 **On OpenClaw specifically:**
-- Security concerns — "The things that would be valuable to me, I wouldn't want to open to an agent"
-- Too much friction — "I have to install this, get a Mac mini, get a VPC, connect to my accounts in a secure way... I'm not going to do that"
-- Too general-purpose — "It's not trying to solve one niche well, so therefore it solves a bunch of niches poorly"
-- No accountability structure — "In the case of OpenClaw, there's no accountability structure behind the model"
-- No shared curated context — wants "shared, curated context" with "a bunch of humans in the loop, who've verified this, to ensure that the thing works"
+- Security concerns — the most valuable data is what users are least willing to open to an agent
+- Too much friction — too many setup steps before any value
+- Too general-purpose — it doesn't solve any one niche well
+- No accountability structure behind the model
+- No shared, curated context that humans have verified
 
-**On agent-as-companion (Monarch Money critique):**
-- "Monarch Money is a sort of bullshit product. The version I actually want is, we're going to sit down on Mondays at this time to talk about your money. And it'd book time on your calendar."
-- "I want an active companion in my life that doesn't feel invasive"
-- "I have to carry the mental load of doing things... all the time. The coordination [overhead is the problem]."
+**On agent-as-companion:**
+- A passive dashboard is not enough; a better version would book time and walk the user through the topic
+- The companion should be active without feeling invasive
+- The overhead to remove is coordination: carrying the mental load of what needs doing
 - Implicit requirements: agent must be able to book calendar, be trusted with financial information, and probably text the user
 
 **On downloading experts:**
-- Both Khan and Dan expressed this independently: they don't want to build agents from scratch, they want to download a Good Enough version and customize
-- "You can't actually discover value until you can articulate problems in a meaningful way" — but people don't want to do the articulation themselves; they want to start from something that already works
+- A recurring point: people don't want to build agents from scratch, they want to download a Good Enough version and customize
+- Value comes from articulating problems well, but people don't want to do the articulation themselves; they want to start from something that already works
 
 
 Example Workflows
@@ -396,7 +396,7 @@ Trust as the Fundamental Resource
 
 The fundamental resource this product operates on is **trust**. Every feature, every subsystem, every design decision is ultimately about building and maintaining the user's trust that their agent team won't do insane things — and giving them the tools to correct it when it does. (See "Trust is the output of learning" in The Central Idea for the causal mechanism: guardrails + continued obedience = trust.)
 
-This insight comes from direct experience building AgenC. One of the original motivations was avoiding `--dangerously-skip-permissions` — the nuclear option that gives an agent carte blanche. Instead, the approach was the long, grindy climb of slowly allowing the right permissions while blocking the wrong ones. That process is tedious but it builds genuine trust: the user knows exactly what each agent can and cannot do. Khan's framing reinforces this: "My default is trust-but-verify, but that contributes to a bunch of cognitive overhead. If I could trust more..." — the product's job is to earn enough trust that the verification burden decreases over time.
+This insight comes from direct experience building AgenC. One of the original motivations was avoiding `--dangerously-skip-permissions` — the nuclear option that gives an agent carte blanche. Instead, the approach was the long, grindy climb of slowly allowing the right permissions while blocking the wrong ones. That process is tedious but it builds genuine trust: the user knows exactly what each agent can and cannot do. The product's job is to earn enough trust that the verification burden decreases over time.
 
 Trust is built through three mechanisms:
 
@@ -408,7 +408,7 @@ Trust is built through three mechanisms:
 
 **Potential competitive wedge:** "An agent team you can trust" could be a strong positioning angle against Cowork and OpenClaw. Most agent products optimize for capability (what agents CAN do). This product optimizes for trust (what agents SHOULD do, and what happens when they shouldn't have). For non-technical users especially — people who can't read code diffs or audit agent behavior at the terminal level — trust infrastructure may matter more than raw capability.
 
-This also connects back to Dan's activation energy problem. Part of why people don't try agentic tools is fear — fear of agents doing something wrong, sending the wrong email, deleting the wrong file, sharing private data. A product that foregrounds trust and control lowers that fear threshold, which lowers the activation energy to start.
+This also connects back to the activation energy problem. Part of why people don't try agentic tools is fear — fear of agents doing something wrong, sending the wrong email, deleting the wrong file, sharing private data. A product that foregrounds trust and control lowers that fear threshold, which lowers the activation energy to start.
 
 
 Key Tensions to Resolve
@@ -420,21 +420,21 @@ Key Tensions to Resolve
 
 3. **Integration vs. ownership**: users' knowledge and work already live in Notion, Google Drive, Todoist, etc. The product can either deeply integrate with these (complex, dependent on third-party APIs) or provide its own tools and ask users to migrate (simpler technically, higher adoption friction).
 
-4. **Depth vs. breadth**: *(Resolved: niche first.)* Both Dan (2026-02-26) and Khan (2026-02-27) independently converged on the same advice: niche down hard, get supergood at one use case, then expand. Khan: "Platform isn't the thing you sell. You sell a niche solution, and then the platform lets you scale quickly across verticals." The vision is still a general-purpose AI work factory, but the go-to-market is depth-first. The beachhead use case is Personal CRM (see Beachhead Use Case section).
+4. **Depth vs. breadth**: *(Resolved: niche first.)* Early market research converged on the same advice: niche down hard, get supergood at one use case, then expand. The vision is still a general-purpose AI work factory, but the go-to-market is depth-first. The beachhead use case is Personal CRM (see Beachhead Use Case section).
 
-5. **Dan's value/pain gap**: Dan sees the value clearly but hasn't tried any agentic tools. "I don't want it enough to face the pain of setting it up." The product must close this gap, likely through: (a) dramatically simpler onboarding, (b) off-the-shelf agent templates that work immediately, and (c) visible value within the first session.
+5. **The value/pain gap**: people see the value clearly but haven't tried any agentic tools, because the setup pain outweighs how much they want it. The product must close this gap, likely through: (a) dramatically simpler onboarding, (b) off-the-shelf agent templates that work immediately, and (c) visible value within the first session.
 
 
 Investor Pitch (Skeleton)
 -------------------------
 
-Based on Dan's framing from the 2026-02-26 market research session:
+Based on early market research:
 
 - **The imagination exists.** The general public — even non-technical people — can immediately picture how a team of AI agents working for them would be valuable. Everyone has the imagination for this.
 - **But they're not convinced.** Nobody has seen one agent that solves a problem really deeply. People intuit the value but don't have the problems top-of-mind that they'd actually task agents for. The gap between imagination and action is enormous.
 - **This is a prompting/context problem.** AI can do the work. The reason it doesn't feel trustworthy is that the agents lack the context, assumptions, and hidden knowledge that lives in the user's head. The base state of AI agents isn't good, and it's hard to improve.
 - **The product closes that gap.** It helps users build actually useful, durable AI agent teams by: (a) extracting context from the user's head into agent-consumable form, (b) providing an easy way to delegate and manage parallel agent work, and (c) making the system learn and compound — every correction makes all future work better.
-- **The moat is the learning loop.** Competing products let you run agents. This product makes agents durably better over time. "With OpenClaw, you haven't made your AI agents better — you've just added more contexts." This product produces agents that improve to exactly your style.
+- **The moat is the learning loop.** Competing products let you run agents. This product makes agents durably better over time. Adding contexts is not the same as making agents better. This product produces agents that improve to exactly your style.
 
 *To be expanded with: market size, competitive landscape, business model, traction metrics.*
 
@@ -444,13 +444,13 @@ Packaging & Marketing (Future)
 
 This section will be built out in the future to cover messaging, positioning, demo strategy, and go-to-market.
 
-**Naming note:** The name "AgenC" needs to change. It's too difficult, too easy to confuse with "agency." Naming exploration is a separate exercise, but the new name should be intuitive, easy to say/spell, and immediately communicate something about what the product does (Dan: "The part that I like about 'agency' with a 'y' is that it's a bunch of [agents working together]").
+**Naming note:** The name "AgenC" needs to change. It's too difficult, too easy to confuse with "agency." Naming exploration is a separate exercise, but the new name should be intuitive, easy to say/spell, and immediately communicate something about what the product does.
 
 **Language note:** Move away from technical/insider language:
 - "Learning loops" → describe what a learning loop DELIVERS (agents that get better over time, durable improvements)
 - "AI work factory" → too specific, requires the reader to share the same mental model
-- Lead with WHAT the product is, then WHY — especially for the devtools-adjacent audience ("With devtools, people respond better to 'here's PRECISELY what the thing is' before going into the value")
-- Dan's framing that resonated: "durable team of AI agents," "agents that improve to exactly your style"
+- Lead with WHAT the product is, then WHY — especially for the devtools-adjacent audience, who respond better to a precise description of the thing before its value
+- Framing that resonated: a durable team of AI agents that improve to exactly your style
 
 **Institutional memory messaging challenge:** The system builds institutional memory — every hour of use deposits value that makes the system smarter and more capable (see "Institutional memory" in The Central Idea). This is a strong retention and defensibility story, and also a strong investor pitch ("the product gets harder to leave the more you use it"). The contrast is clean: "Chat interfaces have amnesia. This system builds institutional memory." But it's a hard property to communicate to new users because the payoff is delayed — you don't feel the compounding until you've used it for a while. Messaging needs to make this tangible upfront, maybe through a visible knowledge graph that grows as you use it, or a "your organization's memory" dashboard. The demo should show a before/after: "here's what your organization knows after one week vs. one month."
 
