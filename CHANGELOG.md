@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.1.0](https://github.com/swade1987/agenc/compare/v1.0.1...v1.1.0) (2026-12-22)
+
+
+### Features
+
+* **server:** notice a scheduled cron firing that never launched ([#130](https://github.com/swade1987/agenc/issues/130)) ([0f73856](https://github.com/swade1987/agenc/commit/0f73856b46e0cefcc6acd76fa1cf7e9aabbd76fe))
+
+
+### Bug Fixes
+
+* **launchd:** report a cron load or unload that launchd refuses ([#134](https://github.com/swade1987/agenc/issues/134)) ([c3baeb9](https://github.com/swade1987/agenc/commit/c3baeb9950f49a8a26c943b1f2414ea09c4d2680))
+* **rex:** find the pool session by its ID so a rename keeps it ([#132](https://github.com/swade1987/agenc/issues/132)) ([7131337](https://github.com/swade1987/agenc/commit/7131337d70fe69cf2221ab4284a672e20f01683c))
+* **rex:** switch to the mission's tab from a second Mac ([#143](https://github.com/swade1987/agenc/issues/143)) ([d899c8e](https://github.com/swade1987/agenc/commit/d899c8edd121059c5945d99c39217620e730df85))
+* **server:** end hung git commands in the library refresh and config auto-commit ([#138](https://github.com/swade1987/agenc/issues/138)) ([d79dd43](https://github.com/swade1987/agenc/commit/d79dd438a2d7cafdab11dd83052be1741f4fa1c9))
+* **server:** keep a hung git command from stopping other writeable copies ([#137](https://github.com/swade1987/agenc/issues/137)) ([3e8da7b](https://github.com/swade1987/agenc/commit/3e8da7b276bc10caf74f76eae75a5d2c48987bf7))
+* **server:** report a writeable copy whose fetch or sync loop has stopped ([#136](https://github.com/swade1987/agenc/issues/136)) ([444c710](https://github.com/swade1987/agenc/commit/444c7105b47a771e6d629e32bf3108186f0ebed3))
+* **server:** report writeable-copy work that is not committed ([#135](https://github.com/swade1987/agenc/issues/135)) ([b86a266](https://github.com/swade1987/agenc/commit/b86a26643e4c8d06d2b2590bfa0ccbfbe6bf871d))
+* **server:** say why detach does nothing in the pool session ([#144](https://github.com/swade1987/agenc/issues/144)) ([2aa1092](https://github.com/swade1987/agenc/commit/2aa1092e37d8ad734fd07fbc2b6286e7a0cebfe3))
+* **server:** wait for a removed cron job to go before loading its new plist ([#133](https://github.com/swade1987/agenc/issues/133)) ([a7be565](https://github.com/swade1987/agenc/commit/a7be56509d54fac78936ba461c8b70c83d18a03c))
+
 ## [1.0.1](https://github.com/swade1987/agenc/compare/v1.0.0...v1.0.1) (2026-12-21)
 
 
