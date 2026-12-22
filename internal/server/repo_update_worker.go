@@ -4,18 +4,15 @@ import (
 	"bytes"
 	"context"
 	"log"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/odyssey/agenc/internal/boundedexec"
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/mission"
 )
 
 const (
-	// postUpdateHookTimeout is the hard timeout for hook execution.
-	postUpdateHookTimeout = 30 * time.Minute
-
 	// postUpdateHookWarnThreshold is how long a hook runs before warnings start.
 	postUpdateHookWarnThreshold = 5 * time.Minute
 
@@ -25,6 +22,14 @@ const (
 
 	// repoUpdateChannelSize is the buffer size for the update request channel.
 	repoUpdateChannelSize = 64
+)
+
+// Hard limits on each command the worker runs, so that one that hangs cannot
+// stop the library refresh. Variables so tests can shorten them.
+var (
+	postUpdateHookTimeout = 30 * time.Minute
+	setHeadTimeout        = gitCommandTimeout
+	gcTimeout             = gitOperationTimeout
 )
 
 // repoUpdateRequest represents a request to force-update a repo library clone.
@@ -54,10 +59,8 @@ func (s *Server) processRepoUpdate(ctx context.Context, req repoUpdateRequest) {
 
 	// Periodically refresh origin/HEAD so we track the remote's default branch
 	if req.refreshDefaultBranch {
-		setHeadCmd := exec.CommandContext(ctx, "git", "remote", "set-head", "origin", "--auto")
-		setHeadCmd.Dir = repoDirpath
-		if output, err := setHeadCmd.CombinedOutput(); err != nil {
-			s.logger.Printf("Repo update: git remote set-head failed for '%s': %v\n%s", req.repoName, err, string(output))
+		if output, err := boundedexec.CombinedOutput(ctx, setHeadTimeout, repoDirpath, "git", "remote", "set-head", "origin", "--auto"); err != nil {
+			s.logger.Printf("Repo update: git remote set-head failed for '%s': %v\n%s", req.repoName, err, output)
 		}
 	}
 
@@ -77,10 +80,8 @@ func (s *Server) processRepoUpdate(ctx context.Context, req repoUpdateRequest) {
 	// because fetch+reset never triggers git's built-in auto-gc.
 	headChanged := headBefore != headAfter && headAfter != ""
 	if headChanged {
-		gcCmd := exec.CommandContext(ctx, "git", "gc", "--prune=now")
-		gcCmd.Dir = repoDirpath
-		if output, err := gcCmd.CombinedOutput(); err != nil {
-			s.logger.Printf("Repo update: git gc failed for '%s': %v\n%s", req.repoName, err, string(output))
+		if output, err := boundedexec.CombinedOutput(ctx, gcTimeout, repoDirpath, "git", "gc", "--prune=now"); err != nil {
+			s.logger.Printf("Repo update: git gc failed for '%s': %v\n%s", req.repoName, err, output)
 		}
 	}
 
@@ -105,23 +106,16 @@ func (s *Server) processRepoUpdate(ctx context.Context, req repoUpdateRequest) {
 			} else {
 				s.logger.Printf("Repo update: running postUpdateHook for '%s' (first clone)", req.repoName)
 			}
-			hookCtx, hookCancel := context.WithTimeout(ctx, postUpdateHookTimeout)
-			defer hookCancel()
-			runPostUpdateHook(hookCtx, s.logger, req.repoName, repoDirpath, rc.PostUpdateHook)
+			runPostUpdateHook(ctx, s.logger, req.repoName, repoDirpath, rc.PostUpdateHook)
 		}
 	}
 }
 
 // runPostUpdateHook executes a shell command in the repo directory. It logs
 // success or failure but never returns an error — hook failures are non-fatal.
+// A hook still running after postUpdateHookTimeout is ended, together with
+// everything it started.
 func runPostUpdateHook(ctx context.Context, logger *log.Logger, repoName string, repoDirpath string, hookCmd string) {
-	cmd := exec.CommandContext(ctx, "sh", "-c", hookCmd)
-	cmd.Dir = repoDirpath
-
-	var stdout, stderr bytes.Buffer
-	cmd.Stdout = &stdout
-	cmd.Stderr = &stderr
-
 	// Start a goroutine to emit warnings if the hook runs too long
 	done := make(chan struct{})
 	go func() {
@@ -139,7 +133,8 @@ func runPostUpdateHook(ctx context.Context, logger *log.Logger, repoName string,
 		}
 	}()
 
-	err := cmd.Run()
+	var stderr bytes.Buffer
+	err := boundedexec.Run(ctx, postUpdateHookTimeout, repoDirpath, nil, &stderr, "sh", "-c", hookCmd)
 	close(done)
 
 	if err != nil {

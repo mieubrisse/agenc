@@ -126,6 +126,7 @@ The server runs fourteen concurrent background goroutines, plus a fifteenth in t
 **2. Config auto-commit loop** (`internal/server/config_auto_commit.go`)
 - Runs on a fixed interval, with the first cycle delayed after startup
 - If `$AGENC_DIRPATH/config/` is a Git repo with uncommitted changes: stages all, commits with timestamp message, pushes (if `origin` remote exists)
+- Each git command, with any hook it runs, ends within 10 minutes (`internal/boundedexec`), so one that hangs costs that cycle and the next one tries again
 
 **3. Config watcher loop** (`internal/server/config_watcher.go`)
 - Watches `config.yml` for changes via fsnotify
@@ -172,7 +173,8 @@ The server runs fourteen concurrent background goroutines, plus a fifteenth in t
 - Processes update requests from a buffered channel (fed by the repo update loop and push-event handler)
 - For each request: captures HEAD before update, runs `ForceUpdateRepo`, compares HEAD after
 - If HEAD changed (or first clone), reads the repo's `postUpdateHook` from config and runs it via `sh -c` in the repo library directory
-- Hook timeout: hard limit; WARN logs emitted at fixed intervals after a grace period
+- Hook timeout: hard limit of 30 minutes; WARN logs emitted at fixed intervals after a grace period
+- Every git command and hook here runs through `internal/boundedexec`, so one that hangs is ended at its timeout with everything it started, and the worker goes on to the next repo
 - Hook failures are logged but non-fatal — they do not block subsequent updates
 
 **9. File watcher** (`internal/server/session_scanner.go` — `runFileWatcherLoop`)
@@ -193,7 +195,7 @@ The server runs fourteen concurrent background goroutines, plus a fifteenth in t
 
 **11. Writeable-copy reconcile worker** (`internal/server/writeable_copies.go`)
 - Drains a buffered channel of reconcile requests, one tick per request. Ticks for one copy run one after another, with a request that arrives mid-tick remembered for one more; different copies run side by side, so a git command that hangs in one does not hold up the rest
-- **Every git command ends within `gitOperationTimeout`** (10 minutes, `internal/server/git_command.go`). Git runs in its own process group, and the whole group is killed at the timeout, because a commit hook that outlived git would otherwise keep the tick waiting for its output. When git itself succeeds but a hook leaves a process running, the command counts as a success and the process is left alone
+- **Every git command ends within `gitOperationTimeout`** (10 minutes, `internal/server/git_command.go`, run through `internal/boundedexec`). Git runs in its own process group, and the whole group is ended at the timeout, because a commit hook that outlived git would otherwise keep the tick waiting for its output. When git itself succeeds but a hook leaves a process running, the command counts as a success and the process is left alone
 - Four trigger sources feed the channel: working-tree fsnotify (debounced) per writeable copy, library worker fan-out after a successful library update, a server-startup boot sweep, and the unconditional sweep loop below
 - Per tick: sanity checks, commit-if-dirty, fetch+reconcile (equal/ahead/behind/diverged), then record or clear the repo's failure state — each step backed by a `GitCommander` interface that the production code wires to the `git` CLI and tests mock with a fake
 - **A pause row is a "told you" marker, not a stop sign.** A repo with a row in `writeable_copy_pauses` is one whose last failure is unresolved and has been notified; the loop still runs the full tick on it every trigger. The row's job is that the failure is reported **once per episode** rather than once a minute: `UpsertPauseAndNotification` is a no-op while a row exists, so a repeat of the same failure writes nothing, while a *different* failure repoints the row and posts a fresh notification (`database.ReplacePauseAndNotification`) — escalation on change rather than on repetition. The row is deleted the first time a tick reconciles fully, which is the only thing that ends an episode. ("Paused" is now a misnomer the CLI still prints; read it as "has an unresolved failure you have been told about".)
@@ -623,6 +625,7 @@ Per-mission Claude child process management.
 
 ### Utility packages
 
+- `internal/boundedexec/` — runs a command that always ends by its timeout, together with every process it started (`boundedexec.go`): its own process group, SIGTERM first so git can remove its `index.lock`, then SIGKILL. Used for the git commands and hooks of the library refresh, the config auto-commit and writeable copies. Depends on no other `internal/` package.
 - `internal/version/` — single `Version` string set via ldflags at build time (`version.go`)
 - `internal/claudebin/` — finds the claude binary for everything that runs it (mission spawn through `internal/mission`, the session summarizer, the start-up `Shell PATH:` log line and the spawn preflight in `internal/server`, token setup in `internal/config`): the `AGENC_CLAUDE_BIN` override, then config's `claudeBinary`, then PATH, then known install locations; a bad override is an error and never falls through, and nothing is cached (`claudebin.go`). Depends on no other `internal/` package. The server's `buildWrapperResumeCmd` resolves claude before every pool window it creates or respawns and exports the resolved path as the wrapper's `AGENC_CLAUDE_BIN`, so the wrapper runs exactly the binary the server checked whatever `PATH` the terminal backend gives the window; the wrapper takes that pin and unsets it (`internal/wrapper/wrapper.go`), so it never reaches Claude or a server forked from inside the mission; mission create does so before writing any state, so a missing claude is an HTTP 500 rather than a window that fails. A wrapper that still fails to start appends the error to `wrapper.log` (`cmd/mission_resume.go`) and waits for Enter only when attended; the server passes `--unattended` for headless and cron spawns, and for a reload or stash restore whose pane only the pool holds (no user session shows it), and the wrapper also treats a mission whose source is `cron` as unattended.
 - `internal/history/` — `FindFirstPrompt` extracts the first user prompt from Claude's `history.jsonl` for a given mission UUID (`history.go`)

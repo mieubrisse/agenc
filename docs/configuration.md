@@ -319,6 +319,8 @@ This keeps your agenc configuration version-controlled without manual effort. Ch
 
 The push step is skipped if the repository has no `origin` remote — so a purely local Git repo (e.g. `git init` with no remote) will still get periodic commits for local history without push errors.
 
+Each Git command in this step, including any Git hook it runs, is stopped after 10 minutes, and the server tries again in the next cycle. `agenc server logs print` shows when that happened.
+
 ### First-run setup
 
 On the very first run, if stdin is a TTY, agenc prompts you to optionally clone an existing config repo:

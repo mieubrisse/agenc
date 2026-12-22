@@ -1,6 +1,7 @@
 package mission
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -17,14 +18,16 @@ import (
 	"github.com/mattn/go-isatty"
 	"github.com/mieubrisse/stacktrace"
 
+	"github.com/odyssey/agenc/internal/boundedexec"
 	"github.com/odyssey/agenc/internal/config"
 )
 
-const (
-	// gitOperationTimeout defines the maximum duration for any single git operation.
-	// This prevents indefinite hangs on network failures.
-	gitOperationTimeout = 30 * time.Second
+// gitOperationTimeout defines the maximum duration for any single git operation.
+// This prevents indefinite hangs on network failures. A variable so tests can
+// shorten it.
+var gitOperationTimeout = 30 * time.Second
 
+const (
 	// copyOperationTimeout caps each copy-tool invocation when copying a repo
 	// or agent directory into a mission. Sized for a multi-gigabyte rsync
 	// fallback copy — far above the git timeout, mirroring the server's
@@ -46,17 +49,22 @@ func IsRepoStale(repoDirpath string, maxAge time.Duration) bool {
 	return time.Since(info.ModTime()) > maxAge
 }
 
+// gitOutput runs one git command in repoDirpath and returns its stdout, trimmed.
+// The command ends by gitOperationTimeout, together with anything it started.
+func gitOutput(repoDirpath string, args ...string) (string, error) {
+	var stdout, stderr bytes.Buffer
+	if err := boundedexec.Run(context.Background(), gitOperationTimeout, repoDirpath, &stdout, &stderr, "git", args...); err != nil {
+		return "", stacktrace.Propagate(err, "git %s failed: %s", args[0], strings.TrimSpace(stderr.String()+stdout.String()))
+	}
+	return strings.TrimSpace(stdout.String()), nil
+}
+
 // ForceUpdateRepo fetches from origin and resets the local default branch to
 // match the remote. This ensures the repo library clone is up-to-date before
 // copying into a mission's agent directory.
 func ForceUpdateRepo(repoDirpath string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
-	defer cancel()
-
-	fetchCmd := exec.CommandContext(ctx, "git", "fetch", "origin", "--tags")
-	fetchCmd.Dir = repoDirpath
-	if output, err := fetchCmd.CombinedOutput(); err != nil {
-		return stacktrace.Propagate(err, "git fetch failed: %s", strings.TrimSpace(string(output)))
+	if _, err := gitOutput(repoDirpath, "fetch", "origin", "--tags"); err != nil {
+		return stacktrace.Propagate(err, "failed to fetch '%s'", repoDirpath)
 	}
 
 	defaultBranch, err := GetDefaultBranch(repoDirpath)
@@ -65,10 +73,8 @@ func ForceUpdateRepo(repoDirpath string) error {
 	}
 
 	remoteRef := "origin/" + defaultBranch
-	resetCmd := exec.CommandContext(ctx, "git", "reset", "--hard", remoteRef)
-	resetCmd.Dir = repoDirpath
-	if output, err := resetCmd.CombinedOutput(); err != nil {
-		return stacktrace.Propagate(err, "git reset failed: %s", strings.TrimSpace(string(output)))
+	if _, err := gitOutput(repoDirpath, "reset", "--hard", remoteRef); err != nil {
+		return stacktrace.Propagate(err, "failed to reset '%s' to %s", repoDirpath, remoteRef)
 	}
 
 	return nil
@@ -77,31 +83,20 @@ func ForceUpdateRepo(repoDirpath string) error {
 // GetHEAD returns the current HEAD commit SHA for a repository.
 // Returns an empty string and an error if the repo has no commits or is invalid.
 func GetHEAD(repoDirpath string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "git", "rev-parse", "HEAD")
-	cmd.Dir = repoDirpath
-	output, err := cmd.Output()
+	head, err := gitOutput(repoDirpath, "rev-parse", "HEAD")
 	if err != nil {
 		return "", stacktrace.Propagate(err, "failed to get HEAD for '%s'", repoDirpath)
 	}
-	return strings.TrimSpace(string(output)), nil
+	return head, nil
 }
 
 // GetDefaultBranch returns the default branch name for a repository by reading
 // origin/HEAD. Returns just the branch name (e.g. "main", "master").
 func GetDefaultBranch(repoDirpath string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "git", "symbolic-ref", "refs/remotes/origin/HEAD")
-	cmd.Dir = repoDirpath
-	output, err := cmd.Output()
+	ref, err := gitOutput(repoDirpath, "symbolic-ref", "refs/remotes/origin/HEAD")
 	if err != nil {
 		return "", stacktrace.NewError("failed to determine default branch in '%s' (origin/HEAD not set)", repoDirpath)
 	}
-	ref := strings.TrimSpace(string(output))
 	return strings.TrimPrefix(ref, "refs/remotes/origin/"), nil
 }
 
@@ -575,17 +570,11 @@ func DetectPreferredProtocol(agencDirpath string) bool {
 // detectRepoProtocol reads the origin remote URL from a git repo and returns
 // "ssh", "https", or "" if it cannot be determined.
 func detectRepoProtocol(repoDirpath string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
-	defer cancel()
-
-	cmd := exec.CommandContext(ctx, "git", "remote", "get-url", "origin")
-	cmd.Dir = repoDirpath
-	output, err := cmd.Output()
+	url, err := gitOutput(repoDirpath, "remote", "get-url", "origin")
 	if err != nil {
 		return ""
 	}
 
-	url := strings.TrimSpace(string(output))
 	if githubSSHRegex.MatchString(url) || githubSSHProtoRegex.MatchString(url) {
 		return "ssh"
 	}

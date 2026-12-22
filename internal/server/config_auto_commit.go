@@ -1,19 +1,31 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"fmt"
 	"os"
-	"os/exec"
 	"strings"
 	"time"
 
+	"github.com/odyssey/agenc/internal/boundedexec"
 	"github.com/odyssey/agenc/internal/config"
 )
 
 const (
 	configAutoCommitInterval = 10 * time.Minute
 )
+
+// configGitTimeout caps each git command of an auto-commit cycle, hooks
+// included. A variable so tests can shorten it.
+var configGitTimeout = gitOperationTimeout
+
+// runConfigGit runs one git command in the config directory and returns its
+// combined output.
+func runConfigGit(ctx context.Context, configDirpath string, args ...string) (string, error) {
+	output, err := boundedexec.CombinedOutput(ctx, configGitTimeout, configDirpath, "git", args...)
+	return strings.TrimSpace(output), err
+}
 
 // runConfigAutoCommitLoop periodically checks whether the config directory is
 // a Git repository with uncommitted changes, and if so auto-commits and pushes.
@@ -48,39 +60,41 @@ func (s *Server) runConfigAutoCommitCycle(ctx context.Context) {
 		return
 	}
 
-	if !hasUncommittedChanges(ctx, configDirpath) {
+	// git status --porcelain prints nothing to stdout when the working tree is
+	// clean. A warning on stderr is not a change.
+	var status, statusErrors bytes.Buffer
+	if err := boundedexec.Run(ctx, configGitTimeout, configDirpath, &status, &statusErrors, "git", "status", "--porcelain"); err != nil {
+		s.logger.Printf("Config auto-commit: git status failed: %v\n%s", err, strings.TrimSpace(statusErrors.String()))
+		return
+	}
+	if status.Len() == 0 {
 		return
 	}
 
 	// Stage all changes
-	addCmd := exec.CommandContext(ctx, "git", "add", "-A")
-	addCmd.Dir = configDirpath
-	if output, err := addCmd.CombinedOutput(); err != nil {
-		s.logger.Printf("Config auto-commit: git add failed: %v\n%s", err, strings.TrimSpace(string(output)))
+	if output, err := runConfigGit(ctx, configDirpath, "add", "-A"); err != nil {
+		s.logger.Printf("Config auto-commit: git add failed: %v\n%s", err, output)
 		return
 	}
 
 	// Commit with timestamp
 	timestamp := time.Now().UTC().Format(time.RFC3339)
 	commitMsg := fmt.Sprintf("%s agenc auto-commit", timestamp)
-	commitCmd := exec.CommandContext(ctx, "git", "commit", "-m", commitMsg)
-	commitCmd.Dir = configDirpath
-	if output, err := commitCmd.CombinedOutput(); err != nil {
-		s.logger.Printf("Config auto-commit: git commit failed: %v\n%s", err, strings.TrimSpace(string(output)))
+	if output, err := runConfigGit(ctx, configDirpath, "commit", "-m", commitMsg); err != nil {
+		s.logger.Printf("Config auto-commit: git commit failed: %v\n%s", err, output)
 		return
 	}
 
 	s.logger.Printf("Config auto-commit: committed changes: %s", commitMsg)
 
-	if !hasOriginRemote(ctx, configDirpath) {
+	// Fails when there is no "origin" remote
+	if _, err := runConfigGit(ctx, configDirpath, "remote", "get-url", "origin"); err != nil {
 		return
 	}
 
 	// Push to remote
-	pushCmd := exec.CommandContext(ctx, "git", "push")
-	pushCmd.Dir = configDirpath
-	if output, err := pushCmd.CombinedOutput(); err != nil {
-		s.logger.Printf("Config auto-commit: git push failed: %v\n%s", err, strings.TrimSpace(string(output)))
+	if output, err := runConfigGit(ctx, configDirpath, "push"); err != nil {
+		s.logger.Printf("Config auto-commit: git push failed: %v\n%s", err, output)
 		return
 	}
 
@@ -95,24 +109,4 @@ func isGitRepo(dirpath string) bool {
 		return false
 	}
 	return info.IsDir()
-}
-
-// hasOriginRemote returns true if the git repository has an "origin" remote configured.
-func hasOriginRemote(ctx context.Context, repoDirpath string) bool {
-	cmd := exec.CommandContext(ctx, "git", "remote", "get-url", "origin")
-	cmd.Dir = repoDirpath
-	return cmd.Run() == nil
-}
-
-// hasUncommittedChanges returns true if the git working tree has any staged,
-// unstaged, or untracked changes.
-func hasUncommittedChanges(ctx context.Context, repoDirpath string) bool {
-	// git status --porcelain outputs nothing when the working tree is clean
-	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain")
-	cmd.Dir = repoDirpath
-	output, err := cmd.Output()
-	if err != nil {
-		return false
-	}
-	return len(strings.TrimSpace(string(output))) > 0
 }

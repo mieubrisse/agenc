@@ -6,13 +6,14 @@ import (
 	"errors"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"github.com/mieubrisse/stacktrace"
+
+	"github.com/odyssey/agenc/internal/boundedexec"
 )
 
 func pathExists(p string) bool {
@@ -23,11 +24,6 @@ func pathExists(p string) bool {
 // gitOperationTimeout caps any single git invocation. Long-running operations
 // (clone of a giant repo, slow network) will be cancelled.
 const gitOperationTimeout = 10 * time.Minute
-
-// gitOutputWaitDelay is how long to wait for the end of git's output once git
-// itself has exited or been killed. Whatever git wrote is already in the pipe
-// by then; only a process it left running can keep the pipe open.
-const gitOutputWaitDelay = 2 * time.Second
 
 // GitCommander is a narrow interface over git invocations used by the
 // writeable-copy reconcile worker. The interface allows the tick state
@@ -122,42 +118,13 @@ func newRealGit() GitCommander {
 	return &realGit{}
 }
 
-// run runs one git command. It returns soon after the timeout even when a
-// process git started, such as a commit hook, never ends: killing git alone
-// would leave that process holding the output pipe, and Wait waits for the pipe.
+// run runs one git command, which ends by the timeout whatever it started.
 func (g realGit) run(repoDirpath string, stdout, stderr io.Writer, args ...string) error {
 	timeout := g.timeout
 	if timeout == 0 {
 		timeout = gitOperationTimeout
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", args...)
-	cmd.Dir = repoDirpath
-	cmd.Stdout = stdout
-	cmd.Stderr = stderr
-	// Setsid puts git and everything it starts in one new process group, which
-	// Cancel can kill as a whole, and detaches it from any terminal, so a prompt
-	// fails instead of waiting for an answer.
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
-	cmd.Cancel = func() error {
-		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-	}
-	cmd.WaitDelay = gitOutputWaitDelay
-
-	err := cmd.Run()
-	if err == nil {
-		return nil
-	}
-	if cmd.ProcessState != nil && cmd.ProcessState.Success() {
-		// Git did its work. The error is about a process it left running, which
-		// is a hook's own business and is left alone.
-		return nil
-	}
-	if ctx.Err() != nil {
-		return stacktrace.Propagate(err, "timed out after %v", timeout)
-	}
-	return err
+	return boundedexec.Run(context.Background(), timeout, repoDirpath, stdout, stderr, "git", args...)
 }
 
 func (g realGit) runGit(repoDirpath string, args ...string) (string, error) {

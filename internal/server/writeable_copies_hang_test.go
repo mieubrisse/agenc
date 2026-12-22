@@ -13,6 +13,8 @@ import (
 	"testing"
 	"testing/synctest"
 	"time"
+
+	"github.com/odyssey/agenc/internal/boundedexec"
 )
 
 // installHook writes an executable git hook into the copy.
@@ -165,7 +167,7 @@ func (g *outageGit) Fetch(repoDirpath string) error {
 	isDown := g.isDown
 	g.mu.Unlock()
 	if isDown {
-		time.Sleep(gitOperationTimeout + gitOutputWaitDelay)
+		time.Sleep(gitOperationTimeout + boundedexec.OutputWaitDelay)
 	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
