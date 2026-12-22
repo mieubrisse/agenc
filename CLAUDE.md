@@ -269,16 +269,16 @@ Issue Tracking
 
 Work on this repo is tracked in Linear, each issue carrying this repo's label from the `repo` group. Invoke `/linear-system` before reading or writing there; it covers the labels, including a repo that has none yet. Beads is archival: existing beads can still be read and closed per `/beads-system`, but new work is filed in Linear.
 
-Brainstorming
--------------
+Design First
+------------
 
-**MANDATORY:** For any code change beyond the most trivial, invoke `/brainstorm` before starting implementation. The default is "brainstorm first" — skipping is the exception, not the rule.
+**MANDATORY:** For any code change beyond the most trivial, agree the design before starting implementation. The default is "design first" — skipping is the exception, not the rule.
 
-**Only the most trivial changes skip `/brainstorm`:**
+**Only the most trivial changes skip this:**
 
 - Typo fixes and comment-only edits
 - Pure formatting (whitespace, indentation, line breaks)
 - Single-line config or constant tweaks where the correct value is unambiguous
 - Reverting to a known-good prior state
 
-Everything else — including changes that "feel small" (a one-function refactor, a "quick" bug fix, adding a flag, renaming an exported symbol, touching tests) — invokes `/brainstorm`. If you find yourself reasoning "this is probably trivial enough to skip," that reasoning itself is the signal that it isn't trivial. Invoke `/brainstorm`.
+Everything else — including changes that "feel small" (a one-function refactor, a "quick" bug fix, adding a flag, renaming an exported symbol, touching tests) — gets its design agreed first. If you find yourself reasoning "this is probably trivial enough to skip," that reasoning itself is the signal that it isn't trivial.
