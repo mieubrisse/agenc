@@ -187,7 +187,7 @@ func (s *Server) handleSkippedTick(gc GitCommander, repoName, repoDirpath, skipR
 
 func buildFailedCommitCause(commitErr error) string {
 	// %#s is stacktrace's one-line form: git's output without the Go trace.
-	return "The auto-commit keeps failing. A pre-commit hook that rejects the changes is the usual cause.\n\n" +
+	return "The auto-commit keeps failing. A pre-commit hook that rejects the changes, or never finishes, is the usual cause.\n\n" +
 		"## What git said\n\n```\n" + trimGitOutputTail(fmt.Sprintf("%#s", commitErr)) + "\n```"
 }
 

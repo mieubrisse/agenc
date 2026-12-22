@@ -2852,6 +2852,41 @@ else
     failed=$((failed + 1))
 fi
 
+# A commit hook that hangs in one copy must not hold up the others. The hook
+# ends by itself after two minutes if anything here goes wrong. What happens at
+# the 10-minute git timeout is covered by writeable_copies_hang_test.go.
+hung_repo="github.com/e2e-bulk-guard/hung-hook"
+hung_copy_dirpath="${bulk_scratch_dirpath}/hung"
+hung_pid_filepath="${bulk_scratch_dirpath}/hung-hook-pid"
+git clone -q "${bulk_remote_dirpath}" "${hung_copy_dirpath}"
+git -C "${hung_copy_dirpath}" config user.email "e2e@example.com"
+git -C "${hung_copy_dirpath}" config user.name "e2e"
+git -C "${hung_copy_dirpath}" config core.hooksPath "${hung_copy_dirpath}/.git/hooks"
+mkdir -p "${hung_copy_dirpath}/.git/hooks"
+printf '#!/bin/sh\nsleep 120 &\necho $! > "%s"\nwait\nexit 1\n' "${hung_pid_filepath}" > "${hung_copy_dirpath}/.git/hooks/pre-commit"
+chmod +x "${hung_copy_dirpath}/.git/hooks/pre-commit"
+printf "the hook hangs on this\n" > "${hung_copy_dirpath}/hung.md"
+"${agenc_test}" repo writeable-copy set "${hung_repo}" "${hung_copy_dirpath}" >/dev/null 2>&1 || true
+hung_deadline=$((SECONDS + 90))
+while [ ! -s "${hung_pid_filepath}" ] && [ "${SECONDS}" -lt "${hung_deadline}" ]; do
+    sleep 1
+done
+hung_pid="$(cat "${hung_pid_filepath}" 2>/dev/null || true)"
+printf "written while another copy hangs\n" > "${bulk_copy_dirpath}/beside.md"
+total=$((total + 1))
+printf "  %-50s " "a hook hanging in one copy leaves others syncing..."
+if [ -n "${hung_pid}" ] && await_bulk_remote_commit_count 6 && kill -0 "${hung_pid}" 2>/dev/null; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (hook pid '${hung_pid}'; remote has $(bulk_remote_commit_count) commits, expected 6 while the hook still runs)"
+    failed=$((failed + 1))
+fi
+"${agenc_test}" repo writeable-copy unset "${hung_repo}" >/dev/null 2>&1 || true
+if [ -n "${hung_pid}" ]; then
+    kill "${hung_pid}" 2>/dev/null || true
+fi
+
 "${agenc_test}" repo writeable-copy unset "${bulk_repo}" >/dev/null 2>&1 || true
 sleep 1
 rm -rf "${bulk_scratch_dirpath}"

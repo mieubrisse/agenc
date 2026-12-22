@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -21,6 +23,11 @@ func pathExists(p string) bool {
 // gitOperationTimeout caps any single git invocation. Long-running operations
 // (clone of a giant repo, slow network) will be cancelled.
 const gitOperationTimeout = 10 * time.Minute
+
+// gitOutputWaitDelay is how long to wait for the end of git's output once git
+// itself has exited or been killed. Whatever git wrote is already in the pipe
+// by then; only a process it left running can keep the pipe open.
+const gitOutputWaitDelay = 2 * time.Second
 
 // GitCommander is a narrow interface over git invocations used by the
 // writeable-copy reconcile worker. The interface allows the tick state
@@ -106,22 +113,59 @@ type pendingChange struct {
 }
 
 // realGit is the production GitCommander implementation backed by the git CLI.
-type realGit struct{}
+type realGit struct {
+	// timeout replaces gitOperationTimeout when set. Tests use it.
+	timeout time.Duration
+}
 
 func newRealGit() GitCommander {
 	return &realGit{}
 }
 
-func (realGit) runGit(repoDirpath string, args ...string) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
+// run runs one git command. It returns soon after the timeout even when a
+// process git started, such as a commit hook, never ends: killing git alone
+// would leave that process holding the output pipe, and Wait waits for the pipe.
+func (g realGit) run(repoDirpath string, stdout, stderr io.Writer, args ...string) error {
+	timeout := g.timeout
+	if timeout == 0 {
+		timeout = gitOperationTimeout
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = repoDirpath
-	output, err := cmd.CombinedOutput()
-	if err != nil {
-		return string(output), stacktrace.Propagate(err, "git %s failed in '%v': %s", strings.Join(args, " "), repoDirpath, strings.TrimSpace(string(output)))
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
+	// Setsid puts git and everything it starts in one new process group, which
+	// Cancel can kill as a whole, and detaches it from any terminal, so a prompt
+	// fails instead of waiting for an answer.
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true}
+	cmd.Cancel = func() error {
+		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 	}
-	return string(output), nil
+	cmd.WaitDelay = gitOutputWaitDelay
+
+	err := cmd.Run()
+	if err == nil {
+		return nil
+	}
+	if cmd.ProcessState != nil && cmd.ProcessState.Success() {
+		// Git did its work. The error is about a process it left running, which
+		// is a hook's own business and is left alone.
+		return nil
+	}
+	if ctx.Err() != nil {
+		return stacktrace.Propagate(err, "timed out after %v", timeout)
+	}
+	return err
+}
+
+func (g realGit) runGit(repoDirpath string, args ...string) (string, error) {
+	var output bytes.Buffer
+	if err := g.run(repoDirpath, &output, &output, args...); err != nil {
+		return output.String(), stacktrace.Propagate(err, "git %s failed in '%v': %s", strings.Join(args, " "), repoDirpath, strings.TrimSpace(output.String()))
+	}
+	return output.String(), nil
 }
 
 func (g realGit) Status(repoDirpath string) (bool, []string, error) {
@@ -197,19 +241,13 @@ func (g realGit) Fetch(repoDirpath string) error {
 //
 // Stdout only, unlike runGit: a warning git writes to stderr (an unreadable
 // directory, say) would otherwise land in the middle of the NUL-separated list.
-func (realGit) PendingChanges(repoDirpath string) ([]pendingChange, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
-	cmd.Dir = repoDirpath
-	var stderr strings.Builder
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
-	if err != nil {
+func (g realGit) PendingChanges(repoDirpath string) ([]pendingChange, error) {
+	var stdout, stderr bytes.Buffer
+	if err := g.run(repoDirpath, &stdout, &stderr, "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames"); err != nil {
 		return nil, stacktrace.Propagate(err, "git status failed while measuring pending changes in '%v': %s", repoDirpath, strings.TrimSpace(stderr.String()))
 	}
 	var changes []pendingChange
-	for _, entry := range strings.Split(string(out), "\x00") {
+	for _, entry := range strings.Split(stdout.String(), "\x00") {
 		// Each entry is "XY <path>".
 		if len(entry) < 4 {
 			continue
@@ -336,14 +374,11 @@ func classifyPushOutput(out string) pushResult {
 	return result
 }
 
-func (realGit) Clone(url, dir string) error {
-	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
-	defer cancel()
+func (g realGit) Clone(url, dir string) error {
+	var output bytes.Buffer
 	// "--" ends git's options, so a url beginning with "-" is never one.
-	cmd := exec.CommandContext(ctx, "git", "clone", "--", url, dir)
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return stacktrace.Propagate(err, "git clone of '%v' into '%v' failed: %s", url, dir, strings.TrimSpace(string(out)))
+	if err := g.run("", &output, &output, "clone", "--", url, dir); err != nil {
+		return stacktrace.Propagate(err, "git clone of '%v' into '%v' failed: %s", url, dir, strings.TrimSpace(output.String()))
 	}
 	return nil
 }

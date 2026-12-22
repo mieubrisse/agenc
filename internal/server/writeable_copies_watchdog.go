@@ -34,25 +34,25 @@ type syncPassWatch struct {
 	isChecking bool
 }
 
-// runningSyncPass is the pass the reconcile worker is in the middle of. The
-// zero value means none.
-type runningSyncPass struct {
-	repoName  string
-	startedAt time.Time
-}
-
 // runWriteableCopyPass is one sync pass: a tick, with its start and end noted
-// for the watchdog. The end is deliberately not deferred, because a tick that
-// panics takes the worker down with it and must read as never having ended.
+// for the watchdog. lastEnded is deliberately not set in the defer, because a
+// tick that panics must read as never having ended.
 func (s *Server) runWriteableCopyPass(ctx context.Context, repoName string) error {
 	s.syncPassesMu.Lock()
-	s.runningSyncPass = runningSyncPass{repoName: repoName, startedAt: time.Now()}
+	if s.runningSyncPasses == nil {
+		s.runningSyncPasses = map[string]time.Time{}
+	}
+	s.runningSyncPasses[repoName] = time.Now()
 	s.syncPassesMu.Unlock()
+	defer func() {
+		s.syncPassesMu.Lock()
+		defer s.syncPassesMu.Unlock()
+		delete(s.runningSyncPasses, repoName)
+	}()
 
 	tickErr := s.runWriteableCopyTick(ctx, repoName)
 
 	s.syncPassesMu.Lock()
-	s.runningSyncPass = runningSyncPass{}
 	if s.syncPasses == nil {
 		s.syncPasses = map[string]syncPassWatch{}
 	}
@@ -82,9 +82,9 @@ func (s *Server) clearSyncStalledRecord(repoName string) error {
 // stopped visiting.
 //
 // Every other failure is reported by the tick that meets it, so none of them
-// can say that no tick is running: the reconcile worker is a single goroutine,
-// and a git command that never returns, or a panic, ends syncing for every
-// copy at once and in silence. This loop shares nothing with the worker or the
+// can say that no tick is running: a crashed loop ends syncing for every copy
+// at once, and a pass that panics or never ends does so for its own copy, both
+// in silence. This loop shares nothing with the worker or the
 // sweep except the times they leave behind.
 func (s *Server) runWriteableCopyWatchdogLoop(ctx context.Context) {
 	ticker := time.NewTicker(writeableCopyWatchdogInterval)
@@ -192,25 +192,26 @@ func (s *Server) reportStalledSync(repoName, repoDirpath string) error {
 	}
 	return s.recordWriteableCopyFailure(gc, repoName, repoDirpath, pauseReasonSyncStalled,
 		titleForPauseReason(pauseReasonSyncStalled, repoName),
-		buildSyncStalledDetail(repoDirpath, since, s.describeStallCause(), changes))
+		buildSyncStalledDetail(repoDirpath, since, s.describeStallCause(repoName), changes))
 }
 
-// describeStallCause says what the server can see of why passes have stopped.
-func (s *Server) describeStallCause() string {
+// describeStallCause says what the server can see of why the copy's passes have
+// stopped.
+func (s *Server) describeStallCause(repoName string) string {
 	for _, loopName := range []string{writeableCopyReconcileLoopName, writeableCopySweepLoopName} {
 		if health, found := s.loopHealth.Load(loopName); found && health != "running" {
 			return fmt.Sprintf("The server's `%s` loop has %v, and only a server restart brings it back.", loopName, health)
 		}
 	}
 	s.syncPassesMu.Lock()
-	running := s.runningSyncPass
+	startedAt, isRunning := s.runningSyncPasses[repoName]
 	s.syncPassesMu.Unlock()
-	if running.repoName != "" {
-		return fmt.Sprintf("The sync loop handles one writeable copy at a time, and it has been busy with `%s` since %s. "+
-			"A git command or a commit hook that never finishes there is the usual cause.",
-			running.repoName, running.startedAt.UTC().Format(time.RFC3339))
+	if isRunning {
+		return fmt.Sprintf("A sync pass over this copy started at %s and has not ended. "+
+			"A git command or a commit hook that hangs here is the usual cause.", startedAt.UTC().Format(time.RFC3339))
 	}
-	return "The server cannot see why: the sync loop is running and is not busy. `agenc server logs` may say more."
+	return "The server cannot see why: the sync loop is running, but no pass over this copy has ended. " +
+		"If the passes are crashing, `agenc server logs` says so."
 }
 
 func buildSyncStalledDetail(repoDirpath string, since time.Time, cause string, changes []pendingChange) string {
@@ -223,7 +224,7 @@ func buildSyncStalledDetail(repoDirpath string, since time.Time, cause string, c
 	writePendingFileList(&sb, changes)
 	sb.WriteString("## How to resolve\n\n")
 	sb.WriteString("Restart the server: run `agenc server stop`, then `agenc server start`. If the same thing happens again, " +
-		"run `git fetch` and the commit hooks by hand, in the copy the loop was busy with, to find what hangs.\n\n")
+		"run `git fetch` and the commit hooks by hand in this copy to find what hangs.\n\n")
 	sb.WriteString(pauseResolutionNote(pauseReasonSyncStalled))
 	return sb.String()
 }

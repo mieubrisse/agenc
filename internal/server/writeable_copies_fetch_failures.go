@@ -20,7 +20,9 @@ const fetchFailureGrace = 2 * time.Hour
 // fetchFailureMaxGap is the longest silence between two failed fetches that
 // still counts as one run of failures. A tick that stops before the fetch says
 // nothing about the remote, so two blips hours apart, with only such ticks
-// between them, are not hours of failing.
+// between them, are not hours of failing. It has to outlast a fetch that hangs
+// until gitOperationTimeout plus the wait for the next sweep, or an outage that
+// makes fetches hang would never add up to fetchFailureGrace.
 const fetchFailureMaxGap = 30 * time.Minute
 
 // fetchFailureRun is an unbroken run of failed fetches. The times are compared

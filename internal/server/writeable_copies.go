@@ -956,18 +956,59 @@ func (s *Server) expectedOriginURLForRepo(repoName string) string {
 }
 
 // runWriteableCopyReconcileWorker drains writeableCopyReconcileCh and runs a
-// tick per request. Single-goroutine: ticks for all writeable copies are
-// serialized through this worker.
+// pass per request.
+//
+// Each copy's passes run one after another, because two reconciles in one
+// checkout would race. Different copies run side by side, because a git command
+// can hang until gitOperationTimeout and the other copies must not wait for it.
+// A request for a copy that is mid-pass is remembered, and gets one more pass
+// when that one ends.
 func (s *Server) runWriteableCopyReconcileWorker(ctx context.Context) {
+	// The copies with a pass running, and whether each was asked for again.
+	isRequestedAgain := map[string]bool{}
+	ended := make(chan string)
+	start := func(repoName string) {
+		isRequestedAgain[repoName] = false
+		go func() {
+			defer func() { ended <- repoName }()
+			s.runRecoveredWriteableCopyPass(ctx, repoName)
+		}()
+	}
+
 	for {
 		select {
 		case <-ctx.Done():
+			for len(isRequestedAgain) > 0 {
+				delete(isRequestedAgain, <-ended)
+			}
 			return
 		case req := <-s.writeableCopyReconcileCh:
-			if err := s.runWriteableCopyPass(ctx, req.repoName); err != nil {
-				s.logger.Printf("Writeable-copy reconcile failed for '%s': %v", req.repoName, err)
+			if _, isRunning := isRequestedAgain[req.repoName]; isRunning {
+				isRequestedAgain[req.repoName] = true
+			} else {
+				start(req.repoName)
+			}
+		case repoName := <-ended:
+			isWanted := isRequestedAgain[repoName]
+			delete(isRequestedAgain, repoName)
+			if isWanted {
+				start(repoName)
 			}
 		}
+	}
+}
+
+// runRecoveredWriteableCopyPass runs one pass and logs how it failed. A panic
+// costs this copy its pass, not the server or the other copies; if it happens
+// on every pass, the watchdog reports the copy as stalled.
+func (s *Server) runRecoveredWriteableCopyPass(ctx context.Context, repoName string) {
+	defer func() {
+		if r := recover(); r != nil {
+			s.logger.Printf("PANIC in the writeable-copy sync pass for '%s': %v", repoName, r)
+		}
+	}()
+	if err := s.runWriteableCopyPass(ctx, repoName); err != nil {
+		s.logger.Printf("Writeable-copy reconcile failed for '%s': %v", repoName, err)
 	}
 }
 
@@ -1013,9 +1054,9 @@ func (s *Server) runWriteableCopySweepLoop(ctx context.Context) {
 // copy.
 //
 // It enqueues rather than ticking directly: the reconcile worker is the only
-// thing serializing ticks across all writeable copies, and a second path into
-// the tick would make "two reconciles in flight" possible — one of the
-// candidate causes of the rejections this whole change is about.
+// thing keeping a copy's ticks one after another, and a second path into the
+// tick would make "two reconciles in flight" in one checkout possible — one of
+// the candidate causes of the rejections this whole change is about.
 func (s *Server) runWriteableCopySweepCycle() {
 	for repoName := range s.getConfig().GetAllWriteableCopies() {
 		s.enqueueWriteableCopyReconcile(repoName)

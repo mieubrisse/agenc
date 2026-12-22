@@ -102,12 +102,12 @@ type Server struct {
 	fetchFailures   map[string]fetchFailureRun
 
 	// syncPasses records, per writeable copy, when a sync pass last ended, and
-	// runningSyncPass the one in progress, for the watchdog that notices when
-	// passes stop. See writeable_copies_watchdog.go. In-memory for the same
+	// runningSyncPasses when each one in progress started, for the watchdog that
+	// notices when passes stop. See writeable_copies_watchdog.go. In-memory for the same
 	// reason.
-	syncPassesMu    sync.Mutex
-	syncPasses      map[string]syncPassWatch
-	runningSyncPass runningSyncPass
+	syncPassesMu      sync.Mutex
+	syncPasses        map[string]syncPassWatch
+	runningSyncPasses map[string]time.Time
 
 	// summaryBackoff holds, per session, how long the auto-summarizer waits
 	// before retrying a session whose summary failed. Its zero value is ready
