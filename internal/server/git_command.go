@@ -102,6 +102,7 @@ type pendingChange struct {
 	// relPath is relative to the repo root, as git prints it.
 	relPath string
 	bytes   int64
+	modTime time.Time
 }
 
 // realGit is the production GitCommander implementation backed by the git CLI.
@@ -124,7 +125,9 @@ func (realGit) runGit(repoDirpath string, args ...string) (string, error) {
 }
 
 func (g realGit) Status(repoDirpath string) (bool, []string, error) {
-	out, err := g.runGit(repoDirpath, "status", "--porcelain=v1")
+	// --no-optional-locks: `writeable-copy ls` runs this alongside the sync
+	// loop, and a status that takes the index lock can fail someone's commit.
+	out, err := g.runGit(repoDirpath, "--no-optional-locks", "status", "--porcelain=v1")
 	if err != nil {
 		return false, nil, err
 	}
@@ -197,7 +200,7 @@ func (g realGit) Fetch(repoDirpath string) error {
 func (realGit) PendingChanges(repoDirpath string) ([]pendingChange, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitOperationTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
+	cmd := exec.CommandContext(ctx, "git", "--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames")
 	cmd.Dir = repoDirpath
 	var stderr strings.Builder
 	cmd.Stderr = &stderr
@@ -224,7 +227,7 @@ func (realGit) PendingChanges(repoDirpath string) ([]pendingChange, error) {
 			changes = append(changes, pendingChange{relPath: relPath})
 			continue
 		}
-		changes = append(changes, pendingChange{relPath: relPath, bytes: info.Size()})
+		changes = append(changes, pendingChange{relPath: relPath, bytes: info.Size(), modTime: info.ModTime()})
 	}
 	return changes, nil
 }

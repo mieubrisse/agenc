@@ -88,6 +88,13 @@ type Server struct {
 	lastRebaseAttemptsMu sync.Mutex
 	lastRebaseAttempts   map[string]rebaseAttempt
 
+	// uncommittedWork records, per writeable copy, work the loop has been
+	// unable to commit: since when, and when to try again. See
+	// writeable_copies_uncommitted.go. In-memory for the same reason; a restart
+	// only starts the grace period over.
+	uncommittedWorkMu sync.Mutex
+	uncommittedWork   map[string]uncommittedWork
+
 	// summaryBackoff holds, per session, how long the auto-summarizer waits
 	// before retrying a session whose summary failed. Its zero value is ready
 	// to use. See summary_backoff.go.

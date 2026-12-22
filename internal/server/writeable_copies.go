@@ -38,6 +38,9 @@ const (
 	// pauseReasonBulkChange is posted when the working tree holds more new
 	// content than one auto-commit may take; see autoCommitMaxFiles.
 	pauseReasonBulkChange = "bulk_change"
+	// pauseReasonUncommittedWork is posted when the working tree has held work
+	// the loop could not commit for longer than uncommittedWorkGrace.
+	pauseReasonUncommittedWork = "uncommitted_work"
 )
 
 // maxGitOutputLinesInPauseDetail bounds how much of git's output a pause
@@ -69,10 +72,14 @@ func notificationKindForPauseReason(reason string) string {
 
 // sanityResult communicates the outcome of pre-tick sanity checks.
 type sanityResult struct {
-	// SkipSilently means abort the tick without notifying — typical for
-	// transient states (index lock held, in-progress rebase from manual git
-	// command, etc.). Caller retries on next trigger.
+	// SkipSilently means abort the tick — typical for transient states (index
+	// lock held, in-progress rebase from manual git command, etc.). Caller
+	// retries on next trigger, and reports the state only if it outlasts
+	// uncommittedWorkGrace with work caught behind it.
 	SkipSilently bool
+	// SkipReason completes "skipping this repo because ...". Set with
+	// SkipSilently.
+	SkipReason string
 	// PauseReason is set when the sanity check found a state that warrants
 	// pausing the loop and posting a notification. Empty when SkipSilently is
 	// true or when sanity passed.
@@ -103,10 +110,13 @@ func runWriteableCopySanityCheck(gc GitCommander, repoDirpath, expectedOriginURL
 		return newSanityPause(pauseReasonPathMissing, fmt.Sprintf("the writeable-copy path '%s' does not exist (was it deleted manually?)", repoDirpath))
 	}
 	if gc.IndexLockExists(repoDirpath) {
-		return sanityResult{SkipSilently: true}
+		return sanityResult{SkipSilently: true, SkipReason: "`.git/index.lock` exists"}
 	}
-	if gc.IsRebaseInProgress(repoDirpath) || gc.IsMergeInProgress(repoDirpath) {
-		return sanityResult{SkipSilently: true}
+	if gc.IsRebaseInProgress(repoDirpath) {
+		return sanityResult{SkipSilently: true, SkipReason: "a rebase is in progress"}
+	}
+	if gc.IsMergeInProgress(repoDirpath) {
+		return sanityResult{SkipSilently: true, SkipReason: "a merge is in progress"}
 	}
 	defaultBranch, err := gc.DefaultBranch(repoDirpath)
 	if err != nil {
@@ -126,7 +136,7 @@ func runWriteableCopySanityCheck(gc GitCommander, repoDirpath, expectedOriginURL
 		return newSanityPause(pauseReasonGitCorrupt, fmt.Sprintf("git status failed in '%s': %v", repoDirpath, err))
 	}
 	if len(conflicted) > 0 {
-		return sanityResult{SkipSilently: true}
+		return sanityResult{SkipSilently: true, SkipReason: "the working tree has unresolved conflicts"}
 	}
 	if expectedOriginURL != "" {
 		actual, err := gc.OriginURL(repoDirpath)
@@ -563,6 +573,12 @@ func pauseResolutionNote(reason string) string {
 			"as above clears this within a minute, with nothing else to do.\n\n" +
 			oneNotificationPerEpisode
 
+	case pauseReasonUncommittedWork:
+		return "**Nothing is being committed or pushed for this repo while this holds**, so the work is on this disk and nowhere else. " +
+			"Treat this as the urgent kind. The loop checks about once a minute: once the working tree is committed, by you or by the loop, " +
+			"this clears. A commit that keeps failing is retried as soon as the pending files change, and otherwise at growing intervals of up to 15 minutes.\n\n" +
+			oneNotificationPerEpisode
+
 	default:
 		// The sanity-stage failures: wrong branch, missing path, origin drift,
 		// git corruption. The tick stops before the commit for these.
@@ -671,7 +687,7 @@ func (s *Server) runWriteableCopyTick(ctx context.Context, repoName string) erro
 	expectedOriginURL := s.expectedOriginURLForRepo(repoName)
 	sanity := runWriteableCopySanityCheck(gc, repoDirpath, expectedOriginURL)
 	if sanity.SkipSilently {
-		return nil
+		return s.handleSkippedTick(gc, repoName, repoDirpath, sanity.SkipReason)
 	}
 	if sanity.PauseReason != "" {
 		return s.recordWriteableCopyFailure(gc, repoName, repoDirpath, sanity.PauseReason, titleForPauseReason(sanity.PauseReason, repoName), sanity.PauseDetail)
@@ -735,11 +751,16 @@ func (s *Server) runWriteableCopyTick(ctx context.Context, repoName string) erro
 // record as it stands afterwards, and whether the tick should go on to
 // reconcile; when it should not, the error is the tick's result.
 func (s *Server) runAutoCommitStep(gc GitCommander, repoName, repoDirpath string, pause *database.WriteableCopyPause) (*database.WriteableCopyPause, bool, error) {
+	if s.isWaitingToRetryCommit(gc, repoName, repoDirpath) {
+		return pause, false, s.reportUncommittedWork(gc, repoName, repoDirpath, s.lastCommitFailure(repoName))
+	}
 	autoCommit, err := commitIfDirty(gc, repoDirpath)
 	if err != nil {
 		s.logger.Printf("Writeable-copy auto-commit failed for '%s': %v", repoName, err)
-		return pause, false, nil // transient; retry next trigger
+		s.recordFailedCommit(gc, repoName, repoDirpath, err)
+		return pause, false, s.reportUncommittedWork(gc, repoName, repoDirpath, buildFailedCommitCause(err))
 	}
+	s.forgetUncommittedWork(repoName)
 	if autoCommit.heldVolume != nil {
 		// Stop here, as the sanity-stage failures do. Going on to reconcile
 		// would end the tick fully reconciled whenever there was nothing to
@@ -749,15 +770,15 @@ func (s *Server) runAutoCommitStep(gc GitCommander, repoName, repoDirpath string
 		return pause, false, s.recordWriteableCopyFailure(gc, repoName, repoDirpath, pauseReasonBulkChange,
 			titleForBulkChange(repoName, autoCommit.heldVolume), buildBulkChangeDetail(repoDirpath, autoCommit.heldVolume))
 	}
-	if pause != nil && pause.PausedReason == pauseReasonBulkChange {
-		// The bulk is resolved the moment the tree is back within the limits,
-		// whatever the remote does next. Left standing until a full reconcile,
-		// a failed or deferred push would keep the copy reading as held, and a
-		// second bulk in that window would match the row and go unreported.
+	if pause != nil && (pause.PausedReason == pauseReasonBulkChange || pause.PausedReason == pauseReasonUncommittedWork) {
+		// Both are resolved the moment the tree is committed, whatever the
+		// remote does next. Left standing until a full reconcile, a failed or
+		// deferred push would keep the copy reading as held, and a second
+		// episode in that window would match the row and go unreported.
 		if err := s.db.DeletePause(repoName); err != nil {
-			return pause, false, stacktrace.Propagate(err, "failed to clear the bulk-change record for '%v'", repoName)
+			return pause, false, stacktrace.Propagate(err, "failed to clear the %v record for '%v'", pause.PausedReason, repoName)
 		}
-		s.logger.Printf("Writeable-copy '%s': resumed — the working tree is back within the auto-commit limits", repoName)
+		s.logger.Printf("Writeable-copy '%s': resumed — the working tree is committed, clearing the %s failure", repoName, pause.PausedReason)
 		return nil, true, nil
 	}
 	return pause, true, nil
@@ -865,6 +886,8 @@ func titleForPauseReason(reason, repoName string) string {
 		// Posted with titleForBulkChange, which names the volume; this is the
 		// fallback for anything that has only the reason to go on.
 		return "Auto-commit held back on " + repoName
+	case pauseReasonUncommittedWork:
+		return "Uncommitted work stuck in writeable copy of " + repoName
 	default:
 		return "Writeable-copy issue on " + repoName
 	}

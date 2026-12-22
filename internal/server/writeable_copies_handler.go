@@ -4,6 +4,23 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"sync"
+)
+
+// The values of WriteableCopyResponse.Status.
+const (
+	// writeableCopyStatusOK means the working tree is clean and HEAD is what
+	// origin had at the last fetch.
+	writeableCopyStatusOK = "ok"
+	// writeableCopyStatusUncommitted and writeableCopyStatusUnsynced are normal
+	// for a few seconds after an edit; a tick clears them.
+	writeableCopyStatusUncommitted = "uncommitted"
+	writeableCopyStatusUnsynced    = "unsynced"
+	// writeableCopyStatusPaused means a failure is on record and was notified.
+	writeableCopyStatusPaused  = "paused"
+	writeableCopyStatusMissing = "missing"
+	// writeableCopyStatusUnknown means git could not say.
+	writeableCopyStatusUnknown = "unknown"
 )
 
 // WriteableCopyResponse is the JSON shape returned for each writeable copy
@@ -11,7 +28,8 @@ import (
 type WriteableCopyResponse struct {
 	RepoName       string `json:"repo_name"`
 	Path           string `json:"path"`
-	Status         string `json:"status"`                    // "ok" | "paused" | "missing"
+	Status         string `json:"status"`                    // one of the writeableCopyStatus constants
+	Detail         string `json:"detail,omitempty"`          // what is not synced, when Status is "uncommitted", "unsynced" or "unknown"
 	PausedReason   string `json:"paused_reason,omitempty"`   // populated when Status == "paused"
 	NotificationID string `json:"notification_id,omitempty"` // pause-linked notification (when paused)
 	PausedAt       string `json:"paused_at,omitempty"`
@@ -35,6 +53,10 @@ func (s *Server) handleListWriteableCopies(w http.ResponseWriter, r *http.Reques
 		pauseAtByRepo[p.RepoName] = p.PausedAt.UTC().Format("2006-01-02T15:04:05Z07:00")
 	}
 
+	gc := s.gitCommander
+	if gc == nil {
+		gc = newRealGit()
+	}
 	out := make([]WriteableCopyResponse, 0, len(all))
 	for repoName, path := range all {
 		entry := WriteableCopyResponse{
@@ -42,17 +64,30 @@ func (s *Server) handleListWriteableCopies(w http.ResponseWriter, r *http.Reques
 			Path:     path,
 		}
 		if _, err := os.Stat(path); err != nil {
-			entry.Status = "missing"
+			entry.Status = writeableCopyStatusMissing
 		} else if notifID, paused := pauseByRepo[repoName]; paused {
-			entry.Status = "paused"
+			entry.Status = writeableCopyStatusPaused
 			entry.PausedReason = pauseReasonByRepo[repoName]
 			entry.NotificationID = notifID
 			entry.PausedAt = pauseAtByRepo[repoName]
-		} else {
-			entry.Status = "ok"
 		}
 		out = append(out, entry)
 	}
+
+	// Each remaining copy is inspected on disk, side by side because every one
+	// costs a few git processes.
+	var wg sync.WaitGroup
+	for i := range out {
+		if out[i].Status != "" {
+			continue
+		}
+		wg.Add(1)
+		go func(entry *WriteableCopyResponse) {
+			defer wg.Done()
+			entry.Status, entry.Detail = describeWriteableCopySync(gc, entry.Path)
+		}(&out[i])
+	}
+	wg.Wait()
 
 	sort.Slice(out, func(i, j int) bool { return out[i].RepoName < out[j].RepoName })
 

@@ -117,7 +117,7 @@ The **server** is a background process that keeps everything running. Its backgr
 - **Config watcher** (on change): applies changes to `config.yml` without a server restart
 - **Keybindings writer** (every 5 minutes): regenerates the tmux keybindings to pick up palette command changes. Under `terminalBackend: rex`, `agenc rex inject` installs the same keys into Rex
 - **Idle timeout**: stops unattended missions (started with `--headless`, or by a cron job) that have been idle for 30 minutes. A mission you started yourself is never stopped by it
-- **Writeable-copy sync**: keeps each writeable copy committed and pushed
+- **Writeable-copy sync**: keeps each writeable copy committed and pushed, and posts a notification when it cannot
 
 The [system architecture](system-architecture.md) lists every loop. The server starts automatically when you run most `agenc` commands.
 

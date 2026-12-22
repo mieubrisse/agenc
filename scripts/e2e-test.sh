@@ -2785,6 +2785,40 @@ run_test_output_lacks "writeable-copy ls no longer shows bulk_change" \
     "bulk_change" \
     "${agenc_test}" repo writeable-copy ls
 
+# A commit the repo's own hook refuses must not read as ok. The copy is still
+# registered and in step from the checks above. The notification follows after
+# uncommittedWorkGrace (5 minutes), too long to wait for here, so unit tests in
+# writeable_copies_uncommitted_test.go cover it.
+sleep 2 # the remote has the push a moment before the clone records it
+run_test_output_contains "writeable-copy ls says ok for a synced copy" \
+    "${bulk_repo} .*ok" \
+    "${agenc_test}" repo writeable-copy ls
+
+# An explicit hooks path keeps a global core.hooksPath from bypassing the hook.
+bulk_hook_filepath="${bulk_copy_dirpath}/.git/hooks/pre-commit"
+mkdir -p "${bulk_copy_dirpath}/.git/hooks"
+printf '#!/bin/sh\necho "refused by e2e" >&2\nexit 1\n' > "${bulk_hook_filepath}"
+chmod +x "${bulk_hook_filepath}"
+git -C "${bulk_copy_dirpath}" config core.hooksPath "${bulk_copy_dirpath}/.git/hooks"
+printf "work the hook refuses\n" > "${bulk_copy_dirpath}/stranded.md"
+sleep 8 # past the watcher's 3-second debounce, so the loop has tried and failed
+run_test_output_contains "writeable-copy ls reports a refused commit" \
+    "${bulk_repo} .*uncommitted" \
+    "${agenc_test}" repo writeable-copy ls
+
+# An edit is tried at once; an unchanged tree would wait out the retry interval.
+rm "${bulk_hook_filepath}"
+printf "fixed\n" >> "${bulk_copy_dirpath}/stranded.md"
+total=$((total + 1))
+printf "  %-50s " "an edit after a refused commit is synced..."
+if await_bulk_remote_commit_count 4; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (remote has $(bulk_remote_commit_count) commits, expected 4)"
+    failed=$((failed + 1))
+fi
+
 "${agenc_test}" repo writeable-copy unset "${bulk_repo}" >/dev/null 2>&1 || true
 sleep 1
 rm -rf "${bulk_scratch_dirpath}"
