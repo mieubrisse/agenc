@@ -66,9 +66,9 @@ Tech-comfortable knowledge workers who are **not** terminal users or developers.
 
 ### Validated Signals
 
-- **One non-technical power user of a chat assistant**: refines their own instructions over time, and needs prioritization, not execution. Wants a personal assistant for thought capture, categorization and calendar integration, and feels overwhelmed by the pace of new features.
-- **One marketer**: tech-comfortable, non-terminal, and sees value in AI-augmented personal workflows.
-- **One early conversation**: wants a companion that is active without being invasive. The need is relational, not transactional.
+- **Non-technical power users of chat assistants**: refine their own instructions over time, and need prioritization, not execution. They want a personal assistant for thought capture, categorization and calendar integration, and feel overwhelmed by the pace of new features.
+- **Marketers**: tech-comfortable, non-terminal, and see value in AI-augmented personal workflows.
+- **Advisors**: want a companion that is active without being invasive. The need is relational, not transactional.
 
 ### Key Differences from Phase 1
 

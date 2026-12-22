@@ -298,7 +298,7 @@ This is not optional supplementary content. It's a core subsystem because the pr
 Beachhead Use Case: Personal CRM
 ---------------------------------
 
-Two independent early conversations converged on the same advice: niche down hard on one use case, get supergood at it, then expand. A niche solution is what sells; the platform is what lets it scale across verticals.
+Early market research converged on the same advice: niche down hard on one use case, get supergood at it, then expand. A niche solution is what sells; the platform is what lets it scale across verticals.
 
 **Personal CRM is the beachhead.** It was chosen because it satisfies all the criteria:
 
@@ -338,7 +338,7 @@ Points from an early product discussion:
 
 **On niching down:**
 - Sell a niche solution first; the platform then lets it scale quickly across verticals
-- A concierge test was strongly recommended: personally handle 5-10 people's tasks using AgenC to discover real friction
+- A concierge test is worth considering: personally handle 5-10 people's tasks using AgenC to discover real friction
 - Analysis of the concierge suggestion: full concierge (email, calendar access) faces the exact trust barrier the product aims to solve — people wouldn't hand that over. But a narrow concierge (Personal CRM management for a few people) could work and would validate the beachhead use case.
 
 **On trust (recurring theme):**
