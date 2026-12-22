@@ -298,7 +298,7 @@ This is not optional supplementary content. It's a core subsystem because the pr
 Beachhead Use Case: Personal CRM
 ---------------------------------
 
-Early market research converged on the same advice: niche down hard on one use case, get supergood at it, then expand. A niche solution is what sells; the platform is what lets it scale across verticals.
+Two independent early conversations converged on the same advice: niche down hard on one use case, get supergood at it, then expand. A niche solution is what sells; the platform is what lets it scale across verticals.
 
 **Personal CRM is the beachhead.** It was chosen because it satisfies all the criteria:
 
@@ -338,7 +338,7 @@ Points from an early product discussion:
 
 **On niching down:**
 - Sell a niche solution first; the platform then lets it scale quickly across verticals
-- A concierge test is worth considering: personally handle 5-10 people's tasks using AgenC to discover real friction
+- A concierge test was strongly recommended: personally handle 5-10 people's tasks using AgenC to discover real friction
 - Analysis of the concierge suggestion: full concierge (email, calendar access) faces the exact trust barrier the product aims to solve — people wouldn't hand that over. But a narrow concierge (Personal CRM management for a few people) could work and would validate the beachhead use case.
 
 **On trust (recurring theme):**
@@ -420,7 +420,7 @@ Key Tensions to Resolve
 
 3. **Integration vs. ownership**: users' knowledge and work already live in Notion, Google Drive, Todoist, etc. The product can either deeply integrate with these (complex, dependent on third-party APIs) or provide its own tools and ask users to migrate (simpler technically, higher adoption friction).
 
-4. **Depth vs. breadth**: *(Resolved: niche first.)* Early market research converged on the same advice: niche down hard, get supergood at one use case, then expand. The vision is still a general-purpose AI work factory, but the go-to-market is depth-first. The beachhead use case is Personal CRM (see Beachhead Use Case section).
+4. **Depth vs. breadth**: *(Resolved: niche first.)* Two independent early conversations converged on the same advice: niche down hard, get supergood at one use case, then expand. The vision is still a general-purpose AI work factory, but the go-to-market is depth-first. The beachhead use case is Personal CRM (see Beachhead Use Case section).
 
 5. **The value/pain gap**: people see the value clearly but haven't tried any agentic tools, because the setup pain outweighs how much they want it. The product must close this gap, likely through: (a) dramatically simpler onboarding, (b) off-the-shelf agent templates that work immediately, and (c) visible value within the first session.
 
