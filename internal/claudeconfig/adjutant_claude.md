@@ -440,6 +440,8 @@ on running the full cycle about once a minute, and for every kind except the
 six below that stop before the commit it goes on committing local changes
 too. The row is deleted the moment a tick gets all the way through.
 
+`sync_stalled` is the exception: there the loop has stopped.
+
 The kinds:
 
 - `writeable_copy.rebase_conflict` — rebase conflict between local auto-commits and remote
@@ -451,6 +453,8 @@ The kinds:
 - `writeable_copy.git_corrupt` — git operations are failing in the copy
 - `writeable_copy.bulk_change` — the working tree holds more new or changed content than one auto-commit may take (over 200 files or 20 MB), so the loop held it back rather than put it into permanent history. Almost always generated output: program output, build artifacts, a dataset or model cache. Nothing was staged or deleted. The title names the repo and the volume; the body lists the directories it landed in. The user resolves it either by gitignoring or deleting the output, or, if it belongs in the repo, by committing it by hand — that manual commit is the review the guard asks for. Either way the next tick syncs normally and clears the record
 - `writeable_copy.uncommitted_work` — the copy has held work the loop could not commit for more than 5 minutes. Either the commit keeps failing, usually because a pre-commit hook rejects it, or the loop is skipping the repo because of a leftover `.git/index.lock`, an unfinished rebase or merge, or unresolved conflicts. The body says which, quotes git, and lists the files. Fix that cause, or commit by hand; the record clears on the next tick after the tree is committed
+- `writeable_copy.fetch_failing` — every `git fetch` has failed for more than 2 hours, so nothing has been pushed from the copy or pulled into it. A machine that was only offline needs nothing; otherwise the cause is usually expired credentials or a remote that was moved, renamed or deleted. The body quotes git. The record clears on the first fetch that succeeds
+- `writeable_copy.sync_stalled` — the copy holds uncommitted work and the sync loop has not completed a pass over it for more than 15 minutes. One worker serves every writeable copy, so the cause is often a git command or commit hook hanging in a different copy, which the body names. Have the user restart the server (`agenc server stop`, then `agenc server start`); the record clears when a pass completes
 
 A single rejected push is **not** one of these. The loop re-fetches after any
 refused push and pushes again when `origin/<branch>` turns out to be an
@@ -461,7 +465,7 @@ notification — only a refusal that repeats five times becomes
 written before that change still exist in the notification history; they do not
 mean a force-push happened.
 
-**A pause does not stop the sync loop.** The loop runs the full cycle on that
+**A pause does not stop the sync loop.** Except under `sync_stalled`, the loop runs the full cycle on that
 repo on every trigger — about once a minute. A pause row means "this repo's
 last failure is unresolved, and the user has been told". It is deleted the
 moment a tick gets all the way through, so an auth failure or a repository-rule
@@ -478,9 +482,9 @@ message.
 **Most pauses stop the exchange with the remote, not the committing — but not
 all of them, and the difference is what the user needs to hear.**
 
-- `rebase_conflict`, `push_refused` and `auth_failure` are reached after the
-  tick has already committed, and it keeps committing on every later tick. Work
-  on disk is still being captured in git; only the push is stopped. Their
+- `rebase_conflict`, `push_refused`, `auth_failure` and `fetch_failing` are
+  reached after the tick has already committed, and it keeps committing on every later tick. Work
+  on disk is still being captured in git; only the exchange with the remote is stopped. Their
   notification bodies say so.
 - `wrong_branch`, `path_missing`, `origin_drift` and `git_corrupt` are found
   before the commit, and the tick stops there, so **nothing is being committed
@@ -492,8 +496,8 @@ all of them, and the difference is what the user needs to hear.**
 - `bulk_change` also stops before the commit, and holds back everything in
   the working tree — ordinary edits made alongside the bulk included, because
   the loop commits the tree as one unit. Same urgency as the four above.
-- `uncommitted_work` means the commit itself is not happening, so it has the
-  same urgency too.
+- `uncommitted_work` and `sync_stalled` mean the commit itself is not
+  happening, so they have the same urgency too.
 
 A repo whose rebase could not be aborted is a third case: the rebase stays in
 progress, so every later tick skips the repo silently and nothing is committed
@@ -526,10 +530,13 @@ continuously synced with the same git remote as the repo library:
 - Remote changes are pulled and rebased whenever the library copy fetches
   them (fan-out from the existing library worker)
 - On a sync failure it cannot resolve itself (a rebase conflict, a remote
-  that keeps refusing the push, an auth failure, a broken checkout) it posts
+  that keeps refusing the push or cannot be reached for 2 hours, an auth
+  failure, a broken checkout) it posts
   one notification and records the failure against the repo. It does not stop:
   it keeps retrying about once a minute, and keeps committing local changes
   for everything except the six failures that stop before the commit
+- A separate watchdog posts `writeable_copy.sync_stalled` when a copy with
+  uncommitted work has had no sync pass for 15 minutes
 - A single pass over 200 new or changed files or 20 MB is not auto-committed:
   it is held back with a `writeable_copy.bulk_change` notification, because a
   pass that size is almost always generated output and history keeps whatever
@@ -551,19 +558,23 @@ synchronize via origin.
   the output points at `agenc notification ls`.
 
 Status legend:
-- `✅ ok` — the working tree is clean and matches origin as last fetched
+- `✅ ok` — the working tree is clean and matches origin as last fetched.
+  Fetches that keep failing turn it into `paused` with `fetch_failing` after
+  2 hours
 - `⚠ uncommitted` — there are changes the loop has not committed. Normal for a
   few seconds after an edit; after 5 minutes it becomes `paused` with
   `uncommitted_work` and a notification
 - `⚠ unsynced` — everything is committed, but local HEAD differs from origin,
-  or a rebase or merge is in progress. Normal for a few seconds; if it lasts,
+  a rebase or merge is in progress, or the copy has had no sync pass for 15
+  minutes (the DETAIL column says which). Normal for a few seconds; if it lasts,
   look at `agenc server logs`
 - `⚠ unknown` — git could not say; the DETAIL column has what failed
 - `⚠ paused` — a notification was posted for a failure that has not cleared
-  yet. The name is misleading: the loop has **not** stopped. It still runs the
+  yet. The name is misleading: except under `sync_stalled`, the loop has
+  **not** stopped. It still runs the
   full cycle about once a minute, and still commits local changes for every
   kind except the four sanity ones (`wrong_branch`, `path_missing`,
-  `origin_drift`, `git_corrupt`), `bulk_change` and `uncommitted_work`, where
+  `origin_drift`, `git_corrupt`), `bulk_change`, `uncommitted_work` and `sync_stalled`, where
   nothing is committed. The row clears by itself on the first tick that
   reconciles fully — so an auth failure or a refused push clears when the
   remote accepts a push, a sanity failure clears when its condition is fixed,

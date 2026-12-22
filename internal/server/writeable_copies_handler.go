@@ -85,6 +85,11 @@ func (s *Server) handleListWriteableCopies(w http.ResponseWriter, r *http.Reques
 		go func(entry *WriteableCopyResponse) {
 			defer wg.Done()
 			entry.Status, entry.Detail = describeWriteableCopySync(gc, entry.Path)
+			if since, isStalled := s.stalledSince(entry.RepoName); isStalled && entry.Status == writeableCopyStatusOK {
+				// Clean, but against a remote nobody has looked at since.
+				entry.Status = writeableCopyStatusUnsynced
+				entry.Detail = "no sync pass since " + since.UTC().Format("2006-01-02T15:04:05Z07:00")
+			}
 		}(&out[i])
 	}
 	wg.Wait()

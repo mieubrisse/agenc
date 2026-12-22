@@ -62,7 +62,7 @@ func runRepoWriteableCopyLs(cmd *cobra.Command, args []string) error {
 	if unsyncedCount > 0 {
 		fmt.Println()
 		fmt.Printf("%d writeable copy not in step with its remote. This normally clears within a minute or two;\n", unsyncedCount)
-		fmt.Println("a notification is posted if work stays uncommitted for more than 5 minutes.")
+		fmt.Println("a notification is posted if work stays uncommitted.")
 	}
 
 	return nil

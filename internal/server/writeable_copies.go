@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -41,6 +42,12 @@ const (
 	// pauseReasonUncommittedWork is posted when the working tree has held work
 	// the loop could not commit for longer than uncommittedWorkGrace.
 	pauseReasonUncommittedWork = "uncommitted_work"
+	// pauseReasonFetchFailing is posted when every fetch has failed for longer
+	// than fetchFailureGrace.
+	pauseReasonFetchFailing = "fetch_failing"
+	// pauseReasonSyncStalled is posted by the watchdog, not by a tick: the copy
+	// holds uncommitted work and has had no tick for longer than syncStallGrace.
+	pauseReasonSyncStalled = "sync_stalled"
 )
 
 // maxGitOutputLinesInPauseDetail bounds how much of git's output a pause
@@ -241,6 +248,9 @@ type reconcileResult struct {
 	// anything. It carries git's output from the second refusal, and its
 	// presence is what the caller counts towards maxConsecutivePushRefusals.
 	RefusedPushOutput string
+	// FetchFailed is set, alongside a transient error, when the fetch that
+	// opens the cycle failed, so nothing was learned about the remote.
+	FetchFailed bool
 }
 
 // reconcileWithRemote runs a single fetch + reconcile cycle. The repo is
@@ -254,9 +264,8 @@ type reconcileResult struct {
 // aborted and every later tick skips the repo in silence.
 func reconcileWithRemote(gc GitCommander, repoDirpath, defaultBranch string, mayRebase func(remoteHead string) bool) (reconcileResult, error) {
 	if err := gc.Fetch(repoDirpath); err != nil {
-		// Treat fetch failure as transient at this layer; caller decides how
-		// to track repeated failures over time.
-		return reconcileResult{}, stacktrace.Propagate(err, "git fetch failed in '%v'", repoDirpath)
+		// Transient at this layer; the caller tracks how long it has gone on.
+		return reconcileResult{FetchFailed: true}, stacktrace.Propagate(err, "git fetch failed in '%v'", repoDirpath)
 	}
 	localHead, err := gc.HEAD(repoDirpath)
 	if err != nil {
@@ -579,6 +588,16 @@ func pauseResolutionNote(reason string) string {
 			"this clears. A commit that keeps failing is retried as soon as the pending files change, and otherwise at growing intervals of up to 15 minutes.\n\n" +
 			oneNotificationPerEpisode
 
+	case pauseReasonFetchFailing:
+		return "The loop **keeps committing** local changes, so work on disk is still being captured in git, but only on this machine. " +
+			"It retries about once a minute, and the first fetch that succeeds clears this.\n\n" +
+			oneNotificationPerEpisode
+
+	case pauseReasonSyncStalled:
+		return "**Nothing is being committed or pushed for this repo while this holds**, so the work is on this disk and nowhere else. " +
+			"Treat this as the urgent kind. Unlike the other failures, the loop is not retrying; this clears when a sync pass runs to its end.\n\n" +
+			oneNotificationPerEpisode
+
 	default:
 		// The sanity-stage failures: wrong branch, missing path, origin drift,
 		// git corruption. The tick stops before the commit for these.
@@ -709,6 +728,16 @@ func (s *Server) runWriteableCopyTick(ctx context.Context, repoName string) erro
 		return stacktrace.Propagate(err, "failed to read default branch for '%v'", repoName)
 	}
 	result, err := reconcileWithRemote(gc, repoDirpath, defaultBranch, s.rebaseGateFor(repoName))
+	if result.FetchFailed {
+		s.logger.Printf("Writeable-copy fetch failed for '%s': %v", repoName, err)
+		return s.reportFetchFailure(gc, repoName, repoDirpath, err)
+	}
+	// The fetch succeeded, which resolves this whatever the rest of the cycle did.
+	s.forgetFetchFailures(repoName)
+	pause, clearErr := s.clearResolvedPause(repoName, pause, "a fetch succeeded", pauseReasonFetchFailing)
+	if clearErr != nil {
+		return clearErr
+	}
 	if result.RefusedPushOutput != "" {
 		refusals := s.recordPushRefusal(repoName)
 		s.logger.Printf("Writeable-copy '%s': the remote refused a lossless push (%d in a row)", repoName, refusals)
@@ -770,18 +799,26 @@ func (s *Server) runAutoCommitStep(gc GitCommander, repoName, repoDirpath string
 		return pause, false, s.recordWriteableCopyFailure(gc, repoName, repoDirpath, pauseReasonBulkChange,
 			titleForBulkChange(repoName, autoCommit.heldVolume), buildBulkChangeDetail(repoDirpath, autoCommit.heldVolume))
 	}
-	if pause != nil && (pause.PausedReason == pauseReasonBulkChange || pause.PausedReason == pauseReasonUncommittedWork) {
-		// Both are resolved the moment the tree is committed, whatever the
-		// remote does next. Left standing until a full reconcile, a failed or
-		// deferred push would keep the copy reading as held, and a second
-		// episode in that window would match the row and go unreported.
-		if err := s.db.DeletePause(repoName); err != nil {
-			return pause, false, stacktrace.Propagate(err, "failed to clear the %v record for '%v'", pause.PausedReason, repoName)
-		}
-		s.logger.Printf("Writeable-copy '%s': resumed — the working tree is committed, clearing the %s failure", repoName, pause.PausedReason)
-		return nil, true, nil
+	// Both are resolved the moment the tree is committed, whatever the remote
+	// does next. Left standing until a full reconcile, a failed or deferred push
+	// would keep the copy reading as held, and a second episode in that window
+	// would match the row and go unreported.
+	pause, err = s.clearResolvedPause(repoName, pause, "the working tree is committed", pauseReasonBulkChange, pauseReasonUncommittedWork)
+	return pause, err == nil, err
+}
+
+// clearResolvedPause deletes the repo's failure record if its reason is one of
+// resolvedReasons, and returns the record as it stands afterwards. It is for
+// failures that end before a full reconcile does.
+func (s *Server) clearResolvedPause(repoName string, pause *database.WriteableCopyPause, why string, resolvedReasons ...string) (*database.WriteableCopyPause, error) {
+	if pause == nil || !slices.Contains(resolvedReasons, pause.PausedReason) {
+		return pause, nil
 	}
-	return pause, true, nil
+	if err := s.db.DeletePause(repoName); err != nil {
+		return pause, stacktrace.Propagate(err, "failed to clear the %v record for '%v'", pause.PausedReason, repoName)
+	}
+	s.logger.Printf("Writeable-copy '%s': resumed — %s, clearing the %s failure", repoName, why, pause.PausedReason)
+	return nil, nil
 }
 
 // isFullyReconciled reports whether a tick got the writeable copy all the way
@@ -845,6 +882,11 @@ func (s *Server) recordWriteableCopyFailure(gc GitCommander, repoName, repoDirpa
 		if err != nil {
 			return stacktrace.Propagate(err, "failed to re-record the failure for '%v'", repoName)
 		}
+		if existing.PausedReason == pauseReasonRebaseConflict {
+			// The conflict outlives the record this replaces, and only another
+			// attempt can report it again once the new failure clears.
+			s.forgetRebaseAttempt(repoName)
+		}
 		if replaced {
 			s.logger.Printf("Writeable-copy '%s': failure changed from %s to %s — notification %s posted", repoName, existing.PausedReason, reason, abbrevSHA(notification.ID))
 			return nil
@@ -888,6 +930,10 @@ func titleForPauseReason(reason, repoName string) string {
 		return "Auto-commit held back on " + repoName
 	case pauseReasonUncommittedWork:
 		return "Uncommitted work stuck in writeable copy of " + repoName
+	case pauseReasonFetchFailing:
+		return "Cannot reach the remote of " + repoName
+	case pauseReasonSyncStalled:
+		return "Sync has stopped for writeable copy of " + repoName
 	default:
 		return "Writeable-copy issue on " + repoName
 	}
@@ -918,7 +964,7 @@ func (s *Server) runWriteableCopyReconcileWorker(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case req := <-s.writeableCopyReconcileCh:
-			if err := s.runWriteableCopyTick(ctx, req.repoName); err != nil {
+			if err := s.runWriteableCopyPass(ctx, req.repoName); err != nil {
 				s.logger.Printf("Writeable-copy reconcile failed for '%s': %v", req.repoName, err)
 			}
 		}

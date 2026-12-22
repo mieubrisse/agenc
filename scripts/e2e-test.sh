@@ -2819,6 +2819,39 @@ else
     failed=$((failed + 1))
 fi
 
+# A remote that is briefly out of reach raises nothing. A standing failure is
+# reported after fetchFailureGrace (2 hours), and a stalled sync loop after
+# syncStallGrace (15 minutes), so unit tests in
+# writeable_copies_fetch_failures_test.go and writeable_copies_watchdog_test.go
+# cover those.
+bulk_fetch_failure_count() {
+    grep -c -- "Writeable-copy fetch failed for '${bulk_repo}'" "${bulk_server_log_filepath}" || true
+}
+sleep 2 # let the push above finish being recorded in the clone
+mv "${bulk_remote_dirpath}" "${bulk_remote_dirpath}.away"
+printf "written while offline\n" > "${bulk_copy_dirpath}/offline.md"
+sleep 8 # past the watcher's 3-second debounce
+total=$((total + 1))
+printf "  %-50s " "a short offline spell posts no notification..."
+bulk_offline_notifications=$("${agenc_test}" notification ls --all --repo "${bulk_repo}" --kind "writeable_copy.fetch_failing" 2>&1) || true
+if [ "$(bulk_fetch_failure_count)" -ge 1 ] && ! text_matches "fetch_failing" "${bulk_offline_notifications}"; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL ($(bulk_fetch_failure_count) failed fetches logged, expected at least 1; notifications: ${bulk_offline_notifications})"
+    failed=$((failed + 1))
+fi
+mv "${bulk_remote_dirpath}.away" "${bulk_remote_dirpath}"
+total=$((total + 1))
+printf "  %-50s " "work written offline is pushed once back..."
+if await_bulk_remote_commit_count 5; then
+    echo "PASS"
+    passed=$((passed + 1))
+else
+    echo "FAIL (remote has $(bulk_remote_commit_count) commits, expected 5)"
+    failed=$((failed + 1))
+fi
+
 "${agenc_test}" repo writeable-copy unset "${bulk_repo}" >/dev/null 2>&1 || true
 sleep 1
 rm -rf "${bulk_scratch_dirpath}"

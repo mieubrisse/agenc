@@ -95,6 +95,20 @@ type Server struct {
 	uncommittedWorkMu sync.Mutex
 	uncommittedWork   map[string]uncommittedWork
 
+	// fetchFailures records, per writeable copy, the current run of failed
+	// fetches. See writeable_copies_fetch_failures.go. In-memory for the same
+	// reason.
+	fetchFailuresMu sync.Mutex
+	fetchFailures   map[string]fetchFailureRun
+
+	// syncPasses records, per writeable copy, when a sync pass last ended, and
+	// runningSyncPass the one in progress, for the watchdog that notices when
+	// passes stop. See writeable_copies_watchdog.go. In-memory for the same
+	// reason.
+	syncPassesMu    sync.Mutex
+	syncPasses      map[string]syncPassWatch
+	runningSyncPass runningSyncPass
+
 	// summaryBackoff holds, per session, how long the auto-summarizer waits
 	// before retrying a session whose summary failed. Its zero value is ready
 	// to use. See summary_backoff.go.
@@ -345,8 +359,9 @@ func (s *Server) Run(ctx context.Context) error {
 	go s.runLoop("custom-title", &wg, ctx, s.runCustomTitleLoop)
 	go s.runLoop("auto-summary", &wg, ctx, s.runAutoSummaryLoop)
 	go s.runLoop("search-indexer", &wg, ctx, s.runSearchIndexerLoop)
-	go s.runLoop("writeable-copy-reconcile", &wg, ctx, s.runWriteableCopyReconcileWorker)
-	go s.runLoop("writeable-copy-sweep", &wg, ctx, s.runWriteableCopySweepLoop)
+	go s.runLoop(writeableCopyReconcileLoopName, &wg, ctx, s.runWriteableCopyReconcileWorker)
+	go s.runLoop(writeableCopySweepLoopName, &wg, ctx, s.runWriteableCopySweepLoop)
+	go s.runLoop("writeable-copy-watchdog", &wg, ctx, s.runWriteableCopyWatchdogLoop)
 	go s.runLoop("cron-health", &wg, ctx, s.runCronHealthLoop)
 	s.startTestEnvShutdownLoopIfApplicable(ctx, &wg, shutdown)
 

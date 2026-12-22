@@ -197,21 +197,28 @@ func buildUncommittedWorkDetail(repoDirpath string, since time.Time, cause strin
 	sb.WriteString(fmt.Sprintf("**Path:** %s\n\n", repoDirpath))
 	sb.WriteString(fmt.Sprintf("**Uncommitted since:** %s\n\n", since.UTC().Format(time.RFC3339)))
 	sb.WriteString(cause + "\n\n")
-	if len(changes) > 0 {
-		sb.WriteString("## New or changed files\n\n")
-		for i, change := range changes {
-			if i == maxFilesInUncommittedDetail {
-				sb.WriteString(fmt.Sprintf("- and %d more\n", len(changes)-i))
-				break
-			}
-			sb.WriteString(fmt.Sprintf("- `%s`\n", change.relPath))
-		}
-		sb.WriteString("\n")
-	}
+	writePendingFileList(&sb, changes)
 	sb.WriteString("## How to resolve\n\n")
 	sb.WriteString(fmt.Sprintf("Run `git -C %s status`, fix what is described above, and either leave the commit to the loop or make it yourself.\n\n", repoDirpath))
 	sb.WriteString(pauseResolutionNote(pauseReasonUncommittedWork))
 	return sb.String()
+}
+
+// writePendingFileList writes a bounded list of the files caught in the copy.
+// Deletions are not in changes, so it can be empty for a dirty tree.
+func writePendingFileList(sb *strings.Builder, changes []pendingChange) {
+	if len(changes) == 0 {
+		return
+	}
+	sb.WriteString("## New or changed files\n\n")
+	for i, change := range changes {
+		if i == maxFilesInUncommittedDetail {
+			sb.WriteString(fmt.Sprintf("- and %d more\n", len(changes)-i))
+			break
+		}
+		sb.WriteString(fmt.Sprintf("- `%s`\n", change.relPath))
+	}
+	sb.WriteString("\n")
 }
 
 // describeWriteableCopySync inspects a writeable copy that has no failure on
