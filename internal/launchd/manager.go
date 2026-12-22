@@ -25,7 +25,25 @@ func NewManager() *Manager {
 	}
 }
 
-// LoadPlist loads a plist file into launchd.
+// `launchctl load` and `launchctl unload` exit 0 when launchd refuses them, and
+// say so only in what they print.
+const (
+	loadRefusedMarker   = "Load failed"
+	unloadRefusedMarker = "Unload failed"
+)
+
+// unloadPollInterval paces waitUntilUnloaded.
+const unloadPollInterval = 100 * time.Millisecond
+
+// labelForPlistPath returns the label of the job a cron plist defines. AgenC
+// names every cron plist after its label. The name is used rather than the
+// contents because the file may be missing or unreadable.
+func labelForPlistPath(plistPath string) string {
+	return strings.TrimSuffix(filepath.Base(plistPath), ".plist")
+}
+
+// LoadPlist loads a cron's plist file into launchd. It returns an error unless
+// launchd accepted the plist and now has the job.
 func (m *Manager) LoadPlist(plistPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
@@ -36,10 +54,27 @@ func (m *Manager) LoadPlist(plistPath string) error {
 		return stacktrace.Propagate(err, "failed to load plist %s: %s", plistPath, string(output))
 	}
 
+	// Checked before IsLoaded, which cannot see every refusal: launchd refuses
+	// a load while an earlier job with the same label is still exiting, and
+	// lists that job until it has gone.
+	if strings.Contains(string(output), loadRefusedMarker) {
+		return stacktrace.NewError("launchd refused to load plist %s: %s", plistPath, string(output))
+	}
+
+	label := labelForPlistPath(plistPath)
+	loaded, err := m.IsLoaded(label)
+	if err != nil {
+		return stacktrace.Propagate(err, "could not confirm that launchd loaded plist %s", plistPath)
+	}
+	if !loaded {
+		return stacktrace.NewError("launchd does not have job '%s' after loading plist %s: %s", label, plistPath, string(output))
+	}
+
 	return nil
 }
 
-// UnloadPlist unloads a plist file from launchd.
+// UnloadPlist unloads a cron's plist file from launchd, and returns once launchd
+// no longer has the job. A job that was not loaded is not an error.
 func (m *Manager) UnloadPlist(plistPath string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), m.timeout)
 	defer cancel()
@@ -54,7 +89,41 @@ func (m *Manager) UnloadPlist(plistPath string) error {
 		return stacktrace.Propagate(err, "failed to unload plist %s: %s", plistPath, string(output))
 	}
 
-	return nil
+	label := labelForPlistPath(plistPath)
+	if strings.Contains(string(output), unloadRefusedMarker) {
+		// launchctl prints the same refusal for a job that is not loaded.
+		loaded, err := m.IsLoaded(label)
+		if err != nil {
+			return stacktrace.Propagate(err, "could not confirm that launchd unloaded plist %s", plistPath)
+		}
+		if loaded {
+			return stacktrace.NewError("launchd refused to unload plist %s: %s", plistPath, string(output))
+		}
+		return nil
+	}
+
+	return m.waitUntilUnloaded(label)
+}
+
+// waitUntilUnloaded blocks until launchd no longer has the job, for up to the
+// manager's timeout. On macOS 27 an accepted unload returns only once the job
+// has exited, so the first check normally ends the wait. The wait is there so
+// that a job still exiting is not reported as a failed unload.
+func (m *Manager) waitUntilUnloaded(label string) error {
+	deadline := time.Now().Add(m.timeout)
+	for {
+		loaded, err := m.IsLoaded(label)
+		if err == nil && !loaded {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return stacktrace.Propagate(err, "could not confirm within %v that launchd unloaded job '%s'", m.timeout, label)
+			}
+			return stacktrace.NewError("launchd still has job '%s' %v after unloading it", label, m.timeout)
+		}
+		time.Sleep(unloadPollInterval)
+	}
 }
 
 // IsLoaded checks if a job with the given label is loaded in launchd.
@@ -79,9 +148,12 @@ func (m *Manager) IsLoaded(label string) (bool, error) {
 // RemovePlist removes a plist file from both launchd and the filesystem.
 // CRITICAL: unloads from launchd first, then deletes the file.
 func (m *Manager) RemovePlist(plistPath string) error {
-	// Step 1: Unload from launchd
+	// Step 1: Unload from launchd. launchd refuses to unload a loaded job whose
+	// plist it cannot read, so fall back to removing the job by its label.
 	if err := m.UnloadPlist(plistPath); err != nil {
-		return stacktrace.Propagate(err, "failed to unload plist before deletion")
+		if removeErr := m.RemoveJobByLabel(labelForPlistPath(plistPath)); removeErr != nil {
+			return stacktrace.Propagate(err, "failed to unload plist before deletion (removing the job by label also failed: %v)", removeErr)
+		}
 	}
 
 	// Step 2: Delete the file

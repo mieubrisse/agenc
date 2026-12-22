@@ -574,7 +574,7 @@ SQLite mission tracking with auto-migration.
 macOS launchd integration for cron scheduling.
 
 - `plist.go` — `Plist` struct and XML generation, `ParseCronExpression` (converts cron expressions to `StartCalendarInterval`), `CronToPlistFilename` (sanitizes cron names), `PlistDirpath` helper
-- `manager.go` — `Manager` wraps launchctl operations: `LoadPlist`, `UnloadPlist`, `IsLoaded`, `RemovePlist` (two-step: unload then delete), `ListAgencCronJobs`, `VerifyLaunchctlAvailable`
+- `manager.go` — `Manager` wraps launchctl operations: `LoadPlist` and `UnloadPlist` (both confirm the result, because launchctl exits 0 when launchd refuses a load or unload), `IsLoaded`, `RemovePlist` (two-step: unload, or remove by label if that fails, then delete), `ListAgencCronJobs`, `VerifyLaunchctlAvailable`
 - `job_status.go` — `JobStatus` and `GetJobStatus`, which parse `launchctl print` for what happened on a job's most recent spawn. A spawn that fails before the program executes is recorded only here — there is no stdout yet, no mission row and no notification — which is why the cron health loop reads it
 
 ### `internal/cronhealth/`
@@ -815,7 +815,7 @@ The server's cron syncer (`internal/server/cron_syncer.go`, `internal/launchd/`)
 - Disabled crons: plist is unloaded from launchd (but file remains)
 - Deleted crons: plist is unloaded and file is deleted
 - Crons without a UUID are skipped with a warning
-- **Content-comparison optimization:** the syncer generates plist XML in memory and compares it byte-for-byte against the existing file on disk (`bytes.Equal`). Writes and launchd reloads are skipped when content is unchanged. When content differs, the syncer writes the new file, unloads the old job, and reloads. This avoids unnecessary macOS notification popups from launchctl load/unload on every sync. If the unload fails, it removes the job by label instead and waits until launchd has dropped it before loading the new file, because launchd refuses a load while the old job is still exiting.
+- **Content-comparison optimization:** the syncer generates plist XML in memory and compares it byte-for-byte against the existing file on disk (`bytes.Equal`). Writes and launchd reloads are skipped when content is unchanged. When content differs, the syncer writes the new file, unloads the old job, and reloads. This avoids unnecessary macOS notification popups from launchctl load/unload on every sync. If launchd refuses the unload or it otherwise fails, it removes the job by label instead and waits until launchd has dropped it before loading the new file, because launchd refuses a load while the old job is still exiting.
 
 **Sync triggers:**
 - On server startup: full sync of all crons
