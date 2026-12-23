@@ -10,7 +10,7 @@ Breaking Changes
 
 ### Keys pressed on a second Mac need `agenc rex inject` run there again
 
-*Not yet released.*
+*Shipped in v1.1.0.*
 
 If you reach the Mac that runs AgenC from a second Mac in Rex, the keys on the second Mac now behave as they do on the first: they open the same pickers, ask the app to move to a new or attached mission's tab, and say why when they fail. The second Mac runs those keys from its own copy of `agenc.lua`, which an upgrade does not rewrite. Until you rewrite it, its keys keep the old behaviour: the app stays on the tab you were on and errors are not shown.
 
@@ -21,6 +21,14 @@ agenc rex inject
 ```
 
 If you use Rex on one Mac only, no step is needed.
+
+### `agenc mission detach` fails when run from the pool session on a mission only the pool shows
+
+*Shipped in v1.1.0.*
+
+Detaching moves a mission's window out of your session and leaves it running in AgenC's pool session. Run from inside the pool session, on a mission no other session shows, there is nothing to move. That used to print `Detaching mission` and exit 0, as if it had worked; it now says the mission is already in the pool and exits 1. A mission that detaches itself while only the pool shows it gets the same answer. From any other session, detaching a mission that is already detached still exits 0.
+
+**Migration:** restart the server with `agenc server restart`, as after any upgrade. If a script runs `agenc mission detach` from the pool session and stops on a failure, let it carry on after this one: the mission is already where detaching would put it.
 
 ### `agenc doctor` exits 1 on a problem, and a mission without claude is refused
 
