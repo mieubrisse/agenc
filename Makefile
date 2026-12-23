@@ -85,7 +85,7 @@ setup:
 	@if git rev-parse --git-dir >/dev/null 2>&1; then \
 		current=$$(git config core.hooksPath 2>/dev/null); \
 		if [ "$$current" != ".githooks" ]; then \
-			git config core.hooksPath .githooks; \
+			git config core.hooksPath .githooks && \
 			echo "Git hooks configured (.githooks/)"; \
 		fi; \
 	fi
@@ -122,6 +122,7 @@ fmt:
 
 check: setup genprime tools
 	@scripts/pre-commit-hook-test.sh
+	@scripts/enable-git-hooks-test.sh
 	@echo "Checking module tidiness..."
 	@go mod tidy
 	@dirty=$$(git diff -- go.mod go.sum); \

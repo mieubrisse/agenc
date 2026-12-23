@@ -410,11 +410,10 @@ Directory Structure
 .
 ├── main.go                       # CLI entry point
 ├── Makefile                      # Build, check, and setup targets with version injection via ldflags
-├── .githooks/                    # Git hooks (pre-commit runs make check; others delegate to beads)
+├── .githooks/                    # Git hooks (pre-commit runs make check once core.hooksPath points here)
 ├── go.mod / go.sum
 ├── README.md
 ├── CLAUDE.md                     # Agent instructions for working on this codebase
-├── AGENTS.md                     # Agent definitions
 ├── cmd/                          # CLI commands (Cobra); see docs/cli/ for full reference
 │   ├── session.go                # `session` command group
 │   ├── session_print.go          # `session print` — print raw JSONL transcript for a session

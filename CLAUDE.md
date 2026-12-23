@@ -85,7 +85,12 @@ make e2e
 go build -o agenc .
 ```
 
-`make setup` is run automatically by `make build` on first invocation. It configures `core.hooksPath` to `.githooks/`, which activates the pre-commit hook. The pre-commit hook runs `make check` on every `git commit`, so quality gates are enforced structurally — not by convention.
+The pre-commit hook in `.githooks/` runs `make check` on every `git commit`, but only in a clone where `core.hooksPath` is set to `.githooks`. Git never sets that for a fresh clone, and without it `git commit` runs no checks and prints nothing to say so. Two things set it, both through `make setup`:
+
+- **Starting Claude Code in the clone**, which is how an AgenC mission starts. A `SessionStart` hook in `.claude/settings.json` runs `scripts/enable-git-hooks.sh`, which prints a warning into the session if it could not turn the hooks on.
+- **Running `make check` or `make build`** in the clone.
+
+A clone that neither has touched has no checks: for example, one you made in a temporary directory from a session started somewhere else. Run `make setup` there before your first commit. `git config core.hooksPath` prints `.githooks` when the hooks are on. Say that the hook ran `make check` only when you saw its output in that commit; CI runs the same `make check` on every pull request either way.
 
 Do NOT use `--no-verify` to skip hooks.
 

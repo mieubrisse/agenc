@@ -29,7 +29,7 @@ make check     # the quality gate only: module tidiness, formatting, vet, lint, 
 make e2e       # builds the binary, creates an isolated test environment, runs scripts/e2e-test.sh and the palette tests, and tears it down
 ```
 
-The first `make check` or `make build` in a clone runs `make setup`, which points `core.hooksPath` at `.githooks/`. From then on the pre-commit hook runs `make check` on every commit. Do not skip it with `--no-verify`.
+Run `make setup` once in a new clone. It points `core.hooksPath` at `.githooks/`, and from then on the pre-commit hook runs `make check` on every commit. Until then, commits run no checks and git does not say so. The first `make check` or `make build` runs it for you, and so does starting Claude Code in the clone, through a hook in `.claude/settings.json`. Do not skip it with `--no-verify`.
 
 ### The test environment
 
