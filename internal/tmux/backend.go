@@ -1,6 +1,7 @@
 package tmux
 
 import (
+	"errors"
 	"fmt"
 	"os/exec"
 	"sort"
@@ -267,13 +268,37 @@ func parsePanePIDs(output string) []terminal.PaneInfo {
 // LinkedSessions returns a map of pane IDs (without "%" prefix) to the sorted
 // tmux session names they are linked into, excluding the pool session.
 //
-// If the tmux command fails (e.g., no server running), returns an empty map.
+// If the tmux command fails, returns an empty map and the error, which wraps
+// terminal.ErrNoServer when no tmux server is running.
 func (b *Backend) LinkedSessions() (map[string][]string, error) {
 	output, err := b.run("list-panes", "-a", "-F", "#{session_name} #{pane_id}")
 	if err != nil {
-		return map[string][]string{}, nil
+		return map[string][]string{}, listPanesError(err)
 	}
 	return parsePaneSessions(string(output), b.poolSessionName), nil
+}
+
+// listPanesError adds tmux's stderr to a failed list-panes, and wraps
+// terminal.ErrNoServer when that stderr says no server is running: tmux reports
+// a socket nobody listens on as "no server running on <path>", and a missing
+// socket as "error connecting to <path> (No such file or directory)". Any other
+// connection error, such as a permission one, can come from a live server.
+func listPanesError(err error) error {
+	var stderr string
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		stderr = strings.TrimSpace(string(exitErr.Stderr))
+	}
+	noServer := strings.HasPrefix(stderr, "no server running on ") ||
+		(strings.HasPrefix(stderr, "error connecting to ") && strings.HasSuffix(stderr, "(No such file or directory)"))
+	switch {
+	case noServer:
+		return fmt.Errorf("%w: %s", terminal.ErrNoServer, stderr)
+	case stderr != "":
+		return fmt.Errorf("tmux list-panes failed: %w: %s", err, stderr)
+	default:
+		return fmt.Errorf("tmux list-panes failed: %w", err)
+	}
 }
 
 // parsePaneSessions parses `list-panes -a -F "#{session_name} #{pane_id}"`

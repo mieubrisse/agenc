@@ -360,6 +360,19 @@ check "the wrapper runs the claudeBinary stand-in (config is honoured)" wrapper_
 echo "--- 4. Detach ---"
 pool_id="$(session_id_for_label "${pool_label}")"
 check_ne "pool session exists" "${pool_id}" ""
+# While Rex runs but cannot be reached, a detach must fail and say so, not
+# claim a success that moved nothing. Only the private runner names a socket it
+# is safe to close off.
+if [ -n "${REX_SMOKE_PRIVATE_SOCKET:-}" ]; then
+    socket_mode="$(stat -f %Lp "${REX_SMOKE_PRIVATE_SOCKET}")"
+    chmod 000 "${REX_SMOKE_PRIVATE_SOCKET}"
+    unreachable_out="$(AGENC_CALLING_SESSION_NAME="${caller_label}" agenct mission detach "${short_id}" 2>&1)"
+    unreachable_rc=$?
+    chmod "${socket_mode}" "${REX_SMOKE_PRIVATE_SOCKET}"
+    check_eq "mission detach exits 1 when Rex cannot be reached" "${unreachable_rc}" "1"
+    check "it says it could not ask the terminal" text_has "${unreachable_out}" 'could not ask the terminal'
+    check_eq_nonempty "the block stayed in the caller session" "$(block_session "${pane}")" "${caller_id}"
+fi
 in_caller detach "${agenc_test} mission detach ${short_id}"
 check_eq "mission detach exits 0" "$?" "0"
 check_eq "after detach the block is in the pool" "$(block_session "${pane}")" "${pool_id}"

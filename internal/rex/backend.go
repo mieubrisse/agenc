@@ -7,6 +7,7 @@ package rex
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -405,25 +406,28 @@ type sessionBlock struct {
 }
 
 // blocksIn lists every block in the given sessions. A session whose window list
-// fails is logged and skipped.
-func (b *Backend) blocksIn(sessions []sessionInfo) []sessionBlock {
+// fails is logged and skipped, and the returned error names every such session.
+func (b *Backend) blocksIn(sessions []sessionInfo) ([]sessionBlock, error) {
 	var result []sessionBlock
+	var failures []error
 	for _, s := range sessions {
 		out, err := b.rex("window", "ls", "-s", s.ID, "--json")
 		if err != nil {
 			b.logger.Printf("rex: cannot list windows of session '%v': %v", s.name(), err)
+			failures = append(failures, fmt.Errorf("cannot list windows of Rex session '%v': %w", s.name(), err))
 			continue
 		}
 		ids, err := parseWindowBlockIDs(out)
 		if err != nil {
 			b.logger.Printf("rex: %v", err)
+			failures = append(failures, fmt.Errorf("cannot read the windows of Rex session '%v': %w", s.name(), stacktrace.RootCause(err)))
 			continue
 		}
 		for _, id := range ids {
 			result = append(result, sessionBlock{blockID: id, session: s})
 		}
 	}
-	return result
+	return result, errors.Join(failures...)
 }
 
 // ListMissionPanes returns every block in every session, so it includes every
@@ -437,7 +441,7 @@ func (b *Backend) ListMissionPanes(withPIDs bool) ([]terminal.PaneInfo, error) {
 	if err != nil {
 		return nil, err
 	}
-	blocks := b.blocksIn(sessions)
+	blocks, _ := b.blocksIn(sessions) // logged there; list the panes that could be read
 	var panes []terminal.PaneInfo
 	for _, blk := range blocks {
 		info := terminal.PaneInfo{PaneID: blk.blockID}
@@ -458,14 +462,17 @@ func (b *Backend) ListMissionPanes(withPIDs bool) ([]terminal.PaneInfo, error) {
 
 // LinkedSessions maps each block shown in a non-pool session to that session's
 // name. A Rex window lives in exactly one session, so each list has one entry.
+// When some sessions cannot be read it returns the rest with an error. The
+// error wraps terminal.ErrNoServer when no Rex server is running.
 func (b *Backend) LinkedSessions() (map[string][]string, error) {
 	sessions, err := b.listSessions()
 	if err != nil {
-		return map[string][]string{}, err
+		return map[string][]string{}, markNoServer(fmt.Errorf("cannot list Rex sessions: %w", stacktrace.RootCause(err)))
 	}
 	poolID := b.findPool(sessions)
 	result := make(map[string][]string)
-	for _, blk := range b.blocksIn(sessions) {
+	blocks, blocksErr := b.blocksIn(sessions)
+	for _, blk := range blocks {
 		if blk.session.ID == poolID {
 			continue
 		}
@@ -474,7 +481,17 @@ func (b *Backend) LinkedSessions() (map[string][]string, error) {
 	for _, names := range result {
 		sort.Strings(names)
 	}
-	return result, nil
+	return result, markNoServer(blocksErr)
+}
+
+// markNoServer wraps err with terminal.ErrNoServer when rex says no server is
+// running. rex exits 4 for every connection failure, including one to a live
+// server it may not reach, so only its message tells them apart.
+func markNoServer(err error) error {
+	if err != nil && strings.Contains(err.Error(), "no Rex server is running at ") {
+		return fmt.Errorf("%w: %w", terminal.ErrNoServer, err)
+	}
+	return err
 }
 
 // inspectBlock returns the block's session ID and window ID.

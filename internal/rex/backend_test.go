@@ -140,6 +140,59 @@ func TestLinkedSessionsFromFixtures(t *testing.T) {
 	}
 }
 
+// The messages are what rex printed on stderr in each state: no server at the
+// socket, and a socket the user may not open.
+func TestLinkedSessionsTellsNoServerFromAFailedQuery(t *testing.T) {
+	tests := []struct {
+		name         string
+		stderr       string
+		wantNoServer bool
+	}{
+		{"no server", "Error: no Rex server is running at /tmp/x/run/server.sock, and autostart is disabled", true},
+		{"no server named by REX_SERVER", "Error: REX_SERVER: no Rex server is running at /tmp/x/none.sock, and autostart is disabled", true},
+		{"unreachable server", "Error: REX_SERVER: connecting to Rex server unix:///tmp/x/server.sock: connecting to API control: dial unix /tmp/x/server.sock: connect: permission denied", false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			b := newTestBackend(&fakeRex{})
+			b.run = func(...string) ([]byte, error) { return nil, errors.New("exit status 4: " + test.stderr) }
+			links, err := b.LinkedSessions()
+			if err == nil || !strings.Contains(err.Error(), test.stderr) {
+				t.Fatalf("the error does not carry rex's own message: %v", err)
+			}
+			if len(links) != 0 {
+				t.Errorf("expected no links, got %v", links)
+			}
+			if got := errors.Is(err, terminal.ErrNoServer); got != test.wantNoServer {
+				t.Errorf("errors.Is(err, ErrNoServer) = %v, want %v", got, test.wantNoServer)
+			}
+		})
+	}
+}
+
+// When one session's windows cannot be listed, a mission there would look
+// unattached, so LinkedSessions returns the rest and says so.
+func TestLinkedSessionsReportsASessionItCannotRead(t *testing.T) {
+	for name, answer := range map[string][]byte{"query fails": nil, "unreadable answer": []byte("not json")} {
+		t.Run(name, func(t *testing.T) {
+			f := twoSessionFake(t)
+			key := "--autostart=false window ls -s session:w --json"
+			delete(f.answers, key)
+			if answer != nil {
+				f.answers[key] = answer
+			}
+			got, err := newTestBackend(f).LinkedSessions()
+			if err == nil || !strings.Contains(err.Error(), "'work'") || errors.Is(err, terminal.ErrNoServer) {
+				t.Errorf("want an error naming the session 'work', got %v", err)
+			}
+			want := map[string][]string{"block:anon1": {"session:nolabel"}}
+			if !reflect.DeepEqual(got, want) {
+				t.Errorf("got %v, want %v", got, want)
+			}
+		})
+	}
+}
+
 func TestListMissionPanesPIDs(t *testing.T) {
 	f := twoSessionFake(t)
 	panes, err := newTestBackend(f).ListMissionPanes(false)

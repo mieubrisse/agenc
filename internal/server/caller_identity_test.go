@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log"
 	"net/http"
 	"net/http/httptest"
@@ -176,10 +177,10 @@ func TestDetachOfPoolOnlyMissionFromAnotherSessionSucceeds(t *testing.T) {
 	}
 }
 
-// TestDetachDoesNotNameTheCallersOwnSessionAsThePool checks that when the
-// backend cannot say which sessions show the window, a caller whose own session
-// shows it is not told that session is the pool.
-func TestDetachDoesNotNameTheCallersOwnSessionAsThePool(t *testing.T) {
+// detachWithFailedQuery detaches a mission shown in the caller's own session
+// "cockpit" while the backend's LinkedSessions fails with queryErr.
+func detachWithFailedQuery(t *testing.T, queryErr error) (*httptest.ResponseRecorder, error) {
+	t.Helper()
 	srv := newIdleTimeoutTestServer(t)
 	fake := terminal.NewFake()
 	srv.terminal = fake
@@ -187,12 +188,41 @@ func TestDetachDoesNotNameTheCallersOwnSessionAsThePool(t *testing.T) {
 	if err := fake.ShowWindow(paneID, "cockpit", true); err != nil {
 		t.Fatalf("failed to show the window: %v", err)
 	}
-	fake.Err["LinkedSessions"] = errors.New("query failed")
+	fake.Err["LinkedSessions"] = queryErr
 
 	req := httptest.NewRequest("POST", "/missions/"+missionID+"/detach", strings.NewReader(`{"tmux_session":"cockpit"}`))
 	req.SetPathValue("id", missionID)
-	if err := srv.handleDetachMission(httptest.NewRecorder(), req); err != nil {
-		t.Fatalf("expected the failed query to stay a no-op, got %v", err)
+	rec := httptest.NewRecorder()
+	return rec, srv.handleDetachMission(rec, req)
+}
+
+// TestDetachReportsAFailedQuery checks that when a live terminal cannot say
+// which sessions show the window, detach fails with the reason instead of
+// claiming a success that moved nothing. It must not tell the caller, whose own
+// session shows the window, that this session is the pool.
+func TestDetachReportsAFailedQuery(t *testing.T) {
+	rec, err := detachWithFailedQuery(t, errors.New("query failed"))
+	var he *httpError
+	if !errors.As(err, &he) || he.status != http.StatusInternalServerError {
+		t.Fatalf("expected a 500, got %v (body %q)", err, rec.Body.String())
+	}
+	if !strings.Contains(he.message, "could not ask the terminal") || !strings.Contains(he.message, "query failed") {
+		t.Errorf("message does not say why: %q", he.message)
+	}
+	if strings.Contains(he.message, "pool") {
+		t.Errorf("message names the pool: %q", he.message)
+	}
+}
+
+// TestDetachWithNoTerminalServerSucceeds checks that detach stays a silent
+// success when no terminal server is running: no session can show the window.
+func TestDetachWithNoTerminalServerSucceeds(t *testing.T) {
+	rec, err := detachWithFailedQuery(t, fmt.Errorf("%w: no socket", terminal.ErrNoServer))
+	if err != nil {
+		t.Fatalf("expected a no-op success, got %v", err)
+	}
+	if !strings.Contains(rec.Body.String(), `"detached"`) {
+		t.Errorf("unexpected response: %q", rec.Body.String())
 	}
 }
 

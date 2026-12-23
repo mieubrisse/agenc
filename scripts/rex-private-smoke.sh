@@ -146,6 +146,7 @@ for name in $(compgen -e); do
 done
 env ${unset_args[@]+"${unset_args[@]}"} \
     REX_SERVER="${server_url}" REX_RUNTIME_DIR="${work_dirpath}/run" REX_HOME="${work_dirpath}/home" \
+    REX_SMOKE_PRIVATE_SOCKET="${socket_filepath}" \
     "${script_dirpath}/rex-smoke.sh" &
 smoke_pid=$!
 # wait, not a foreground run, so an INT or TERM to this runner takes effect at

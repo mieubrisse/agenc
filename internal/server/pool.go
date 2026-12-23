@@ -36,14 +36,12 @@ func resolveUnlinkTargets(callerSession string, linkedSessions []string) []strin
 // window names can be renamed, while pane IDs are immutable for the lifetime of
 // the pane.
 //
-// If the backend query fails (e.g., no tmux server running), returns an empty
-// map so callers fall through to their unattached behaviour (the idle reaper
-// treats every mission as unattached; the attach guard counts zero).
+// If the backend query fails (e.g., no tmux server running), returns what it
+// could read, which may be nothing, so callers fall through to their unattached
+// behaviour for the rest (the idle reaper treats those missions as unattached;
+// the attach guard does not count them).
 func (s *Server) linkedPaneIDs() map[string]bool {
-	paneSessions, err := s.terminal.LinkedSessions()
-	if err != nil {
-		return map[string]bool{}
-	}
+	paneSessions, _ := s.terminal.LinkedSessions()
 	linked := make(map[string]bool, len(paneSessions))
 	for paneID := range paneSessions {
 		linked[paneID] = true
@@ -52,12 +50,9 @@ func (s *Server) linkedPaneIDs() map[string]bool {
 }
 
 // linkedPaneSessions returns pane ID -> sorted non-pool sessions showing it,
-// or an empty map when the backend query fails.
+// or as much of it as the backend could read when its query fails.
 func (s *Server) linkedPaneSessions() map[string][]string {
-	paneSessions, err := s.terminal.LinkedSessions()
-	if err != nil || paneSessions == nil {
-		return map[string][]string{}
-	}
+	paneSessions, _ := s.terminal.LinkedSessions()
 	return paneSessions
 }
 

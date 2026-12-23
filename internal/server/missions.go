@@ -1446,7 +1446,9 @@ type DetachRequest struct {
 // Unlinks the mission's window from the caller's tmux session, or — when the
 // window is not in the caller's session — from every session it is linked
 // into. The wrapper keeps running in the pool. A mission already pool-only is a
-// no-op, except for a caller in the pool itself, who gets a 409 saying so.
+// no-op, except for a caller in the pool itself, who gets a 409 saying so. When
+// the terminal cannot say which sessions show the window, that is an error,
+// unless no terminal server is running: then no session can be showing it.
 func (s *Server) handleDetachMission(w http.ResponseWriter, r *http.Request) error {
 	id := r.PathValue("id")
 
@@ -1484,10 +1486,12 @@ func (s *Server) handleDetachMission(w http.ResponseWriter, r *http.Request) err
 	paneSessions, linksErr := s.terminal.LinkedSessions()
 	unlinkTargets := resolveUnlinkTargets(tmuxSession, paneSessions[paneID])
 	if len(unlinkTargets) == 0 {
+		if linksErr != nil && !errors.Is(linksErr, terminal.ErrNoServer) {
+			return newHTTPErrorf(http.StatusInternalServerError, "could not ask the terminal which sessions show this mission, so it may still be attached: %v", linksErr)
+		}
 		// No session but the pool shows the window, so a caller whose session
 		// holds it is in the pool and sees the tab stay put: say why rather
-		// than succeed silently. When the query failed, that session may be the
-		// caller's own, so claim nothing.
+		// than succeed silently.
 		if linksErr == nil && s.terminal.PaneInSession(paneID, tmuxSession) {
 			return newHTTPErrorf(http.StatusConflict, "this mission is already in the pool session '%s', so there is nothing to detach; attach it from a session of your own first", tmuxSession)
 		}

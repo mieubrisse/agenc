@@ -13,6 +13,11 @@ import "errors"
 // server failure.
 var ErrUnsupportedKey = errors.New("unsupported key")
 
+// ErrNoServer is wrapped by a backend's LinkedSessions error when no terminal
+// server is running, so no session can be showing any pane. Any other error
+// leaves open what the sessions show.
+var ErrNoServer = errors.New("no terminal server is running")
+
 // Paster is implemented by a backend that can paste text into a pane as one
 // bracketed paste. It is separate from Backend because tmux pastes through a
 // buffer the CLI loads itself (cmd/mission_draft.go), so only a backend with no
@@ -57,7 +62,10 @@ type Backend interface {
 	// SessionOfPane returns the name of the session that currently shows the
 	// pane (the pool session's name when it is not shown elsewhere).
 	SessionOfPane(paneID string) (string, error)
-	LinkedSessions() (map[string][]string, error)            // paneID -> sorted non-pool sessions showing it
+	// LinkedSessions maps paneID to the sorted non-pool sessions showing it. An
+	// error means the map may be missing panes; it still holds what could be
+	// read. The error wraps ErrNoServer when no terminal server is running.
+	LinkedSessions() (map[string][]string, error)
 	ShowWindow(paneID, session string, focus bool) error     // tmux: link-window (+ FocusWindow when focus)
 	FocusWindow(paneID, session string)                      // best-effort: switch session to the window holding paneID
 	HideWindow(paneID, session string) error                 // tmux: unlink-window

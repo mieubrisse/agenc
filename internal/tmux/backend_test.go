@@ -2,6 +2,10 @@ package tmux
 
 import (
 	"errors"
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -102,5 +106,79 @@ func TestSessionOfPaneAsksTmuxForTheSessionName(t *testing.T) {
 func TestTmuxTitleCarriesStatusIsFalse(t *testing.T) {
 	if NewBackend("pool", nil).TitleCarriesStatus() {
 		t.Fatal("tmux titles do not carry status; the status bar does")
+	}
+}
+
+// TestLinkedSessionsTellsNoServerFromAFailedQuery runs the real tmux client
+// against an isolated socket directory, so it pins the wording tmux uses for
+// each state. No tmux server is started or touched.
+func TestLinkedSessionsTellsNoServerFromAFailedQuery(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	// makeSocket leaves a socket file at path that nobody listens on.
+	makeSocket := func(t *testing.T, path string) {
+		listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+		if err != nil {
+			t.Fatalf("failed to create a socket: %v", err)
+		}
+		listener.SetUnlinkOnClose(false)
+		if err := listener.Close(); err != nil {
+			t.Fatalf("failed to close the socket: %v", err)
+		}
+	}
+	tests := []struct {
+		name         string
+		setUp        func(t *testing.T, socketFilepath string)
+		wantNoServer bool
+	}{
+		{"no socket", func(*testing.T, string) {}, true},
+		{"socket nobody listens on", makeSocket, true},
+		{"socket that may not be opened", func(t *testing.T, path string) {
+			if os.Getuid() == 0 {
+				t.Skip("root may open any socket")
+			}
+			makeSocket(t, path)
+			if err := os.Chmod(path, 0); err != nil {
+				t.Fatalf("failed to chmod the socket: %v", err)
+			}
+		}, false},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			// Short, because a unix socket path is limited to about 104 bytes.
+			dirpath, err := os.MkdirTemp("/tmp", "agenc-tmuxlinks-")
+			if err != nil {
+				t.Fatalf("failed to create a socket directory: %v", err)
+			}
+			t.Cleanup(func() { _ = os.RemoveAll(dirpath) })
+			t.Setenv("TMUX", "")
+			t.Setenv("TMUX_TMPDIR", dirpath)
+			socketDirpath := filepath.Join(dirpath, tmuxSocketSubdirname())
+			if err := os.Mkdir(socketDirpath, 0o700); err != nil {
+				t.Fatalf("failed to create the socket directory: %v", err)
+			}
+			test.setUp(t, filepath.Join(socketDirpath, "default"))
+
+			links, err := NewBackend("agenc-pool", testLogger{}).LinkedSessions()
+			if err == nil {
+				t.Fatal("expected an error")
+			}
+			if len(links) != 0 {
+				t.Errorf("expected no links, got %v", links)
+			}
+			if got := errors.Is(err, terminal.ErrNoServer); got != test.wantNoServer {
+				t.Errorf("errors.Is(err, ErrNoServer) = %v, want %v: %v", got, test.wantNoServer, err)
+			}
+		})
+	}
+}
+
+func TestLinkedSessionsReportsAFailureWithoutStderr(t *testing.T) {
+	b := NewBackend("agenc-pool", testLogger{})
+	queryErr := errors.New("fork failed")
+	b.run = func(...string) ([]byte, error) { return nil, queryErr }
+	if _, err := b.LinkedSessions(); !errors.Is(err, queryErr) || errors.Is(err, terminal.ErrNoServer) {
+		t.Fatalf("want the query's own error and not ErrNoServer, got %v", err)
 	}
 }
