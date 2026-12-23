@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.1](https://github.com/swade1987/agenc/compare/v1.1.0...v1.1.1) (2026-12-23)
+
+
+### Bug Fixes
+
+* **rex:** go to a tab on another Mac by its position ([#148](https://github.com/swade1987/agenc/issues/148)) ([b2f0a8e](https://github.com/swade1987/agenc/commit/b2f0a8e019b56be70b759734bef9b69362b47805))
+* **server:** report a detach that could not ask the terminal ([#149](https://github.com/swade1987/agenc/issues/149)) ([9fe57c0](https://github.com/swade1987/agenc/commit/9fe57c0fa6ee4ec123eaf7c12a25261d97e7addd))
+
 ## [1.1.0](https://github.com/swade1987/agenc/compare/v1.0.1...v1.1.0) (2026-12-22)
 
 
