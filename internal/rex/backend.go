@@ -140,6 +140,21 @@ func parseWindowBlockIDs(data []byte) ([]string, error) {
 	return ids, nil
 }
 
+// parseTabIndex returns the place of the window with the given ID in the
+// session's tab order, counted from 1.
+func parseTabIndex(data []byte, windowID string) (int, error) {
+	var v windowList
+	if err := json.Unmarshal(data, &v); err != nil {
+		return 0, stacktrace.Propagate(err, "cannot parse 'rex window ls --json' output")
+	}
+	for i, w := range v.Windows {
+		if w.WindowID == windowID {
+			return i + 1, nil
+		}
+	}
+	return 0, stacktrace.NewError("Rex window '%v' is not listed", windowID)
+}
+
 // parseWindowBlocks returns the block IDs of the window with the given ID, and
 // whether that window was listed.
 func parseWindowBlocks(data []byte, windowID string) ([]string, bool, error) {
@@ -504,13 +519,22 @@ func (b *Backend) inspectBlock(paneID string) (blockInspect, error) {
 }
 
 // WindowLocation returns the ID of the session and of the window that hold the
-// block.
-func (b *Backend) WindowLocation(paneID string) (string, string, error) {
+// block, and the window's place in the session's tab order, counted from 1. The
+// place is 0 when Rex cannot say, which is logged: the IDs are still good.
+func (b *Backend) WindowLocation(paneID string) (string, string, int, error) {
 	info, err := b.inspectBlock(paneID)
 	if err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
-	return info.SessionID, info.Block.WindowID, nil
+	tabIndex := 0
+	out, err := b.rex("window", "ls", "-s", info.SessionID, "--json")
+	if err == nil {
+		tabIndex, err = parseTabIndex(out, info.Block.WindowID)
+	}
+	if err != nil {
+		b.logger.Printf("rex: cannot tell the tab position of window '%v': %v", info.Block.WindowID, err)
+	}
+	return info.SessionID, info.Block.WindowID, tabIndex, nil
 }
 
 // windowBlocks returns the block IDs sharing the window of the given block.

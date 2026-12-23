@@ -71,7 +71,7 @@ func newAttachHarness(t *testing.T, missions ...*database.Mission) *attachHarnes
 		attach: func(missionID, block string) (*server.AttachResponse, error) {
 			h.attached = append(h.attached, missionID)
 			h.blocks = append(h.blocks, block)
-			return &server.AttachResponse{Status: "attached", TerminalSessionID: "session:s", TerminalWindowID: "window:w"}, nil
+			return &server.AttachResponse{Status: "attached", TerminalSessionID: "session:s", TerminalWindowID: "window:w", TerminalTabIndex: 4}, nil
 		},
 		stdout: &h.stdout,
 	}
@@ -275,7 +275,7 @@ func TestAttachMission_PrintsLocation(t *testing.T) {
 	if !slices.Equal(h.attached, []string{"11111111-0000-4000-8000-000000000000"}) || !slices.Equal(h.blocks, []string{"block:b1"}) {
 		t.Errorf("attached %v from blocks %v", h.attached, h.blocks)
 	}
-	if got, want := h.stdout.String(), `{"session_id":"session:s","window_id":"window:w"}`+"\n"; got != want {
+	if got, want := h.stdout.String(), `{"session_id":"session:s","window_id":"window:w","tab_index":4}`+"\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 }

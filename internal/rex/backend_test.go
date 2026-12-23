@@ -804,16 +804,27 @@ func TestRexPasteStripsBracketedPasteMarkers(t *testing.T) {
 
 func TestWindowLocation(t *testing.T) {
 	f := &fakeRex{answers: map[string][]byte{
-		inspectW1: inspectJSON("session:w", "window:x"),
+		inspectW1:  inspectJSON("session:w", "window:x"),
+		lsWindowsW: windowsJSON("block:w1"),
 	}}
-	session, window, err := newTestBackend(f).WindowLocation("block:w1")
+	session, window, tab, err := newTestBackend(f).WindowLocation("block:w1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if session != "session:w" || window != "window:x" {
-		t.Errorf("got %q/%q, want session:w/window:x", session, window)
+	if session != "session:w" || window != "window:x" || tab != 2 {
+		t.Errorf("got %q/%q tab %d, want session:w/window:x tab 2", session, window, tab)
 	}
-	if _, _, err := newTestBackend(&fakeRex{answers: map[string][]byte{}}).WindowLocation("block:w1"); err == nil {
+	for name, list := range map[string][]byte{
+		"window not listed": []byte(`{"windows":[]}`),
+		"unreadable list":   []byte(`nope`),
+	} {
+		f.answers[lsWindowsW] = list
+		session, window, tab, err := newTestBackend(f).WindowLocation("block:w1")
+		if err != nil || session != "session:w" || window != "window:x" || tab != 0 {
+			t.Errorf("%s: got %q/%q tab %d, %v; want the IDs, tab 0 and no error", name, session, window, tab, err)
+		}
+	}
+	if _, _, _, err := newTestBackend(&fakeRex{answers: map[string][]byte{}}).WindowLocation("block:w1"); err == nil {
 		t.Error("expected an error when inspect fails")
 	}
 }

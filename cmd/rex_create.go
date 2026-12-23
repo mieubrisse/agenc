@@ -15,6 +15,7 @@ import (
 type rexMissionLocation struct {
 	SessionID string `json:"session_id"`
 	WindowID  string `json:"window_id"`
+	TabIndex  int    `json:"tab_index,omitempty"`
 }
 
 // rexCreateMission creates the mission spec describes, on behalf of the caller
@@ -30,7 +31,7 @@ func rexCreateMission(create func(server.CreateMissionRequest) (*server.MissionR
 	if err != nil {
 		return rexMissionLocation{}, stacktrace.Propagate(err, "failed to create mission")
 	}
-	return rexMissionLocation{SessionID: resp.TerminalSessionID, WindowID: resp.TerminalWindowID}, nil
+	return rexMissionLocation{SessionID: resp.TerminalSessionID, WindowID: resp.TerminalWindowID, TabIndex: resp.TerminalTabIndex}, nil
 }
 
 // writeRexMissionLocation writes loc to w as one JSON line.

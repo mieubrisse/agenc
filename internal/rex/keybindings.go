@@ -328,7 +328,10 @@ local function run(ctx, a, timeout, creates)
 end
 
 -- switch_to moves the app that ran the action to the window a create just
--- reported, from one line of JSON {"session_id": ..., "window_id": ...}.
+-- reported, from one line of JSON {"session_id": ..., "window_id": ...,
+-- "tab_index": ...}. session.select looks for the session on the app's own
+-- server only, so for a session on another server the app goes to the tab by
+-- its place in the session it is showing, which is the one the tab opened in.
 -- Anything else (no output, bad JSON, an empty id, no calling app) leaves
 -- the app where it is. The ids travel only as table values. rex.client.queue
 -- runs after this action returns, and raises when no app can be asked, so it
@@ -348,6 +351,12 @@ local function switch_to(ctx, stdout)
     return
   end
   if ctx.client_id == nil then
+    return
+  end
+  if on_remote(ctx) then
+    if type(data.tab_index) == "number" and data.tab_index >= 1 then
+      pcall(rex.client.queue, "client.tab.goto", {index = data.tab_index})
+    end
     return
   end
   pcall(rex.client.queue, "session.select", {session_id = data.session_id, window_id = data.window_id})

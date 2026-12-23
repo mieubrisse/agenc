@@ -252,5 +252,5 @@ func (a rexAttachMission) attachMission(missionID, block string) error {
 	if err != nil {
 		return stacktrace.Propagate(err, "failed to attach mission")
 	}
-	return writeRexMissionLocation(a.stdout, rexMissionLocation{SessionID: resp.TerminalSessionID, WindowID: resp.TerminalWindowID})
+	return writeRexMissionLocation(a.stdout, rexMissionLocation{SessionID: resp.TerminalSessionID, WindowID: resp.TerminalWindowID, TabIndex: resp.TerminalTabIndex})
 }

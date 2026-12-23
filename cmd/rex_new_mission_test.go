@@ -36,7 +36,7 @@ func newNewMissionHarness(t *testing.T) *newMissionHarness {
 		resolveTimeout: time.Minute,
 		create: func(req server.CreateMissionRequest) (*server.MissionResponse, error) {
 			h.created = append(h.created, req)
-			return &server.MissionResponse{TerminalSessionID: "session:s", TerminalWindowID: "window:w"}, nil
+			return &server.MissionResponse{TerminalSessionID: "session:s", TerminalWindowID: "window:w", TerminalTabIndex: 4}, nil
 		},
 		stdout: &h.stdout,
 	}
@@ -184,7 +184,7 @@ func TestCreateMission_PrintsLocationForBlock(t *testing.T) {
 	if err := h.n.createMission("repo:github.com/a/x", "block:abc"); err != nil {
 		t.Fatal(err)
 	}
-	if want := "{\"session_id\":\"session:s\",\"window_id\":\"window:w\"}\n"; h.stdout.String() != want {
+	if want := "{\"session_id\":\"session:s\",\"window_id\":\"window:w\",\"tab_index\":4}\n"; h.stdout.String() != want {
 		t.Errorf("stdout = %q, want %q", h.stdout.String(), want)
 	}
 	if len(h.created) != 1 || h.created[0].Repo != "github.com/a/x" || h.created[0].CallingPane != "block:abc" {

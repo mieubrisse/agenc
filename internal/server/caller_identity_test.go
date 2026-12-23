@@ -396,11 +396,12 @@ func TestCreateMission_ReportsTerminalLocation(t *testing.T) {
 	fake := terminal.NewFake()
 	fake.LocationSessionID = "session:s1"
 	fake.LocationWindowID = "window:w1"
+	fake.LocationTabIndex = 4
 	resp := createWithCallerPane(t, fake, func(p string) string {
 		return `{"calling_pane":"` + p + `","no_focus":true}`
 	})
-	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" {
-		t.Errorf("got location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" || resp.TerminalTabIndex != 4 {
+		t.Errorf("got location %q/%q tab %d", resp.TerminalSessionID, resp.TerminalWindowID, resp.TerminalTabIndex)
 	}
 	if resp.TmuxPane == nil || *resp.TmuxPane == "" {
 		t.Fatalf("expected tmux_pane in the response")
@@ -486,6 +487,7 @@ func TestAttachMission_ReportsTerminalLocation(t *testing.T) {
 	fake := terminal.NewFake()
 	fake.LocationSessionID = "session:s1"
 	fake.LocationWindowID = "window:w1"
+	fake.LocationTabIndex = 4
 	rec, paneID, err := attachWithCallerPane(t, fake, nil)
 	if err != nil {
 		t.Fatalf("attach failed: %v", err)
@@ -494,8 +496,8 @@ func TestAttachMission_ReportsTerminalLocation(t *testing.T) {
 	if resp.Status != "attached" {
 		t.Errorf("status = %q, want attached", resp.Status)
 	}
-	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" {
-		t.Errorf("got location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	if resp.TerminalSessionID != "session:s1" || resp.TerminalWindowID != "window:w1" || resp.TerminalTabIndex != 4 {
+		t.Errorf("got location %q/%q tab %d", resp.TerminalSessionID, resp.TerminalWindowID, resp.TerminalTabIndex)
 	}
 	if fake.LocationAskedPane != paneID {
 		t.Errorf("WindowLocation asked about pane %q, want the mission's pane %q", fake.LocationAskedPane, paneID)

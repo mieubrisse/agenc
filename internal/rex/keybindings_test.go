@@ -541,6 +541,12 @@ func TestGeneratedLuaSwitchesToNewMissionTab(t *testing.T) {
 		`local function switch_to(ctx, stdout)`,
 		`if ctx.client_id == nil then`,
 		`pcall(rex.client.queue, "session.select", {session_id = data.session_id, window_id = data.window_id})`,
+		`if on_remote(ctx) then
+    if type(data.tab_index) == "number" and data.tab_index >= 1 then
+      pcall(rex.client.queue, "client.tab.goto", {index = data.tab_index})
+    end
+    return
+  end`,
 		`local r = run(ctx, argv(ctx, "dispatch", {command}), create_timeout, creates_mission(command))`,
 		`switch_to(ctx, r.stdout)`,
 	} {
@@ -747,8 +753,8 @@ func TestGeneratedLuaRunsRemoteSessionsOnTheirHost(t *testing.T) {
 			t.Errorf("generated Lua lacks %q", piece)
 		}
 	}
-	if n := strings.Count(code, "on_remote(ctx)"); n != 2 {
-		t.Errorf("on_remote(ctx) appears %d times, want 2 (its definition and run): a second branch would skip the pickers or the tab switch", n)
+	if n := strings.Count(code, "on_remote(ctx)"); n != 3 {
+		t.Errorf("on_remote(ctx) appears %d times, want 3 (its definition, run and switch_to): another branch would skip the pickers or the tab switch", n)
 	}
 }
 

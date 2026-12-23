@@ -18,6 +18,7 @@ type Fake struct {
 
 	LocationSessionID string // session ID WindowLocation reports
 	LocationWindowID  string // window ID WindowLocation reports
+	LocationTabIndex  int    // tab place WindowLocation reports
 	LocationAskedPane string // pane ID of the last WindowLocation call
 
 	Titles    map[string]string   // paneID -> last applied title
@@ -55,14 +56,14 @@ func (f *FakePaster) Paste(paneID, text string) error {
 }
 
 // WindowLocation records paneID in LocationAskedPane and returns the configured
-// session and window IDs after the usual Fake error injection (the call name is
+// session, window and tab place after the usual Fake error injection (the call name is
 // "WindowLocation").
-func (f *Fake) WindowLocation(paneID string) (string, string, error) {
+func (f *Fake) WindowLocation(paneID string) (string, string, int, error) {
 	f.LocationAskedPane = paneID
 	if err := f.call("WindowLocation"); err != nil {
-		return "", "", err
+		return "", "", 0, err
 	}
-	return f.LocationSessionID, f.LocationWindowID, nil
+	return f.LocationSessionID, f.LocationWindowID, f.LocationTabIndex, nil
 }
 
 // NewFake returns an empty Fake.

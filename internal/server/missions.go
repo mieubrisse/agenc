@@ -63,6 +63,9 @@ type MissionResponse struct {
 	// backend that can report it (Rex). Empty everywhere else.
 	TerminalSessionID string `json:"terminal_session_id,omitempty"`
 	TerminalWindowID  string `json:"terminal_window_id,omitempty"`
+	// TerminalTabIndex is that window's place in the session's tab order,
+	// counted from 1; 0 when the backend cannot say.
+	TerminalTabIndex int `json:"terminal_tab_index,omitempty"`
 
 	// IsAdjutant is true if the mission has a .adjutant marker file.
 	IsAdjutant bool `json:"is_adjutant"`
@@ -665,39 +668,40 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 	return nil
 }
 
-// fillTerminalLocation sets resp's terminal session and window IDs when the
-// backend can say where the new mission's window is. Call it only when
+// fillTerminalLocation sets resp's terminal session, window and tab place when
+// the backend can say where the new mission's window is. Call it only when
 // spawnWrapper showed the window in a user session: a window left in the pool
 // must not be reported, or the caller would switch into the pool. A lookup
 // failure is logged and leaves the fields empty.
 func (s *Server) fillTerminalLocation(resp *MissionResponse, missionRecord *database.Mission) {
-	resp.TerminalSessionID, resp.TerminalWindowID = s.terminalLocation(missionRecord)
+	resp.TerminalSessionID, resp.TerminalWindowID, resp.TerminalTabIndex = s.terminalLocation(missionRecord)
 }
 
 // terminalLocation returns the terminal session and window IDs of the
-// mission's window, or two empty strings when the backend cannot say. The
+// mission's window and its tab place, or zero values when the backend cannot
+// say. The
 // same rule as fillTerminalLocation applies: call it only once the window is
 // shown in the caller's session. A lookup failure is logged.
-func (s *Server) terminalLocation(missionRecord *database.Mission) (sessionID, windowID string) {
+func (s *Server) terminalLocation(missionRecord *database.Mission) (sessionID, windowID string, tabIndex int) {
 	if missionRecord.TmuxPane == nil {
-		return "", ""
+		return "", "", 0
 	}
 	locator, ok := s.terminal.(windowLocator)
 	if !ok {
-		return "", ""
+		return "", "", 0
 	}
-	sessionID, windowID, err := locator.WindowLocation(*missionRecord.TmuxPane)
+	sessionID, windowID, tabIndex, err := locator.WindowLocation(*missionRecord.TmuxPane)
 	if err != nil {
 		s.logger.Printf("Warning: failed to locate window of mission %s: %v", missionRecord.ShortID, err)
-		return "", ""
+		return "", "", 0
 	}
-	return sessionID, windowID
+	return sessionID, windowID, tabIndex
 }
 
 // windowLocator is implemented by terminal backends that can say which session
 // and window hold a pane. It is optional, so the Backend interface stays small.
 type windowLocator interface {
-	WindowLocation(paneID string) (sessionID, windowID string, err error)
+	WindowLocation(paneID string) (sessionID, windowID string, tabIndex int, err error)
 }
 
 // The type assertion on s.terminal must never silently stop matching.
@@ -1346,6 +1350,9 @@ type AttachResponse struct {
 	// under tmux. Same rule as MissionResponse's fields for create.
 	TerminalSessionID string `json:"terminal_session_id,omitempty"`
 	TerminalWindowID  string `json:"terminal_window_id,omitempty"`
+	// TerminalTabIndex is that window's place in the session's tab order,
+	// counted from 1; 0 when the backend cannot say.
+	TerminalTabIndex int `json:"terminal_tab_index,omitempty"`
 }
 
 // handleAttachMission handles POST /missions/{id}/attach.
@@ -1422,7 +1429,7 @@ func (s *Server) handleAttachMission(w http.ResponseWriter, r *http.Request) err
 	// The window is in the caller's session by now, either just shown or
 	// already there, so its location is the one to report.
 	resp := AttachResponse{Status: "attached"}
-	resp.TerminalSessionID, resp.TerminalWindowID = s.terminalLocation(missionRecord)
+	resp.TerminalSessionID, resp.TerminalWindowID, resp.TerminalTabIndex = s.terminalLocation(missionRecord)
 	writeJSON(w, http.StatusOK, resp)
 	return nil
 }

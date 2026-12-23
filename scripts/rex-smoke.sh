@@ -764,6 +764,10 @@ create_out="$(bounded 60 "${agenc_test}" rex dispatch --block "${caller_shell_bl
 check_eq "quickClaude dispatch exits 0" "$?" "0"
 create_window="$(printf '%s' "${create_out}" | jq -r '.window_id // empty' 2>/dev/null)"
 check_ne "quickClaude printed a window_id" "${create_window}" ""
+# tab_place WINDOW: its place in the caller session's tab order, from 1. The Lua
+# goes to a tab on another server by this number (#147).
+tab_place() { rexc window ls -s "${caller_id}" --json 2>/dev/null | jq -r --arg w "${1}" '[.windows[].window_id] | index($w) + 1'; }
+check_eq_nonempty "quickClaude printed the tab's place" "$(printf '%s' "${create_out}" | jq -r '.tab_index // empty' 2>/dev/null)" "$(tab_place "${create_window}")"
 check_eq_nonempty "the reported window is listed in the caller session" "$(rexc window ls -s "${caller_id}" --json 2>/dev/null | jq -r --arg w "${create_window}" '.windows[] | select(.window_id == $w) | .window_id')" "${create_window}"
 
 # detachMission: the mission's window leaves the caller session.
@@ -795,6 +799,7 @@ check_eq_nonempty "the attach reported the mission's own window" "${attach_windo
 # rex window move keeps a window's ID, so the attach reports the same window
 # the mission had before 7b's detach.
 check_eq_nonempty "the attached window keeps its ID across detach and attach" "${attach_window}" "${window2}"
+check_eq_nonempty "the attach reported the tab's place" "$(printf '%s' "${attach_out}" | jq -r '.tab_index // empty' 2>/dev/null)" "$(tab_place "${attach_window}")"
 check_eq_nonempty "the attached window is listed in the caller session" "$(rexc window ls -s "${caller_id}" --json 2>/dev/null | jq -r --arg w "${attach_window}" '.windows[] | select(.window_id == $w) | .window_id')" "${attach_window}"
 
 # From a block with no mission, a mission key fails and says why.
@@ -803,13 +808,13 @@ check_eq "sideShell from a plain shell exits 1" "$?" "1"
 check "its stderr says there is no mission" text_has "$(cat "${work_dirpath}/no_mission.err")" 'No AgenC mission in this pane'
 
 # A session on another Rex server (#141). This script has one server, so a copy
-# of agenc.lua with run's on_remote test forced true stands in for the second
+# of agenc.lua with its on_remote tests forced true stands in for the second
 # Mac: the command, its exit status and its output go through the hidden block
 # as they would there. Choosing the other server, and the app moving to a tab
 # on it, need two Macs and are not covered.
 remote_lua_filepath="${work_dirpath}/agenc-remote.lua"
 sed 's/^  if on_remote(ctx) then$/  if true then/' "${agenc_lua_filepath}" > "${remote_lua_filepath}"
-check_eq "control: one branch of the copy is forced" "$(diff "${agenc_lua_filepath}" "${remote_lua_filepath}" | grep -c '^>')" "1"
+check_eq "control: both branches of the copy are forced" "$(diff "${agenc_lua_filepath}" "${remote_lua_filepath}" | grep -c '^>')" "2"
 remote_do() {
     rexc do "${remote_lua_filepath}" --action agenc_run "command=${2}" -s "${caller_id}" -b "${3}" \
         >/dev/null 2>"${work_dirpath}/${1}.err"

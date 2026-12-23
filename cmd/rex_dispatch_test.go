@@ -236,7 +236,7 @@ func newRexDispatchHarness(t *testing.T, missionUUID string, environ []string) *
 			if h.createErr != nil {
 				return nil, h.createErr
 			}
-			return &server.MissionResponse{TerminalSessionID: "session:s", TerminalWindowID: "window:w"}, nil
+			return &server.MissionResponse{TerminalSessionID: "session:s", TerminalWindowID: "window:w", TerminalTabIndex: 4}, nil
 		},
 		stdout: &h.stdout,
 	}
@@ -805,7 +805,7 @@ func TestDispatch_CreateMissionPrintsLocation(t *testing.T) {
 	if err := h.d.dispatch("quickClaude", "block:abc", "sess"); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := h.stdout.String(), "{\"session_id\":\"session:s\",\"window_id\":\"window:w\"}\n"; got != want {
+	if got, want := h.stdout.String(), "{\"session_id\":\"session:s\",\"window_id\":\"window:w\",\"tab_index\":4}\n"; got != want {
 		t.Errorf("stdout = %q, want %q", got, want)
 	}
 	if len(h.created) != 1 || h.created[0].CallingPane != "block:abc" {

@@ -114,6 +114,13 @@ type luaPick struct {
 // test can answer the first and second picks differently.
 func runAgencLua(t *testing.T, ctx, args, pickReturns, inputReturns string) luaRun {
 	t.Helper()
+	return runAgencLuaWith(t, "", ctx, args, pickReturns, inputReturns)
+}
+
+// runAgencLuaWith is runAgencLua with extra Lua run before agenc.lua loads,
+// which may replace more of the rex table.
+func runAgencLuaWith(t *testing.T, stubs, ctx, args, pickReturns, inputReturns string) luaRun {
+	t.Helper()
 	if _, err := exec.LookPath("rex"); err != nil {
 		t.Skip("rex not installed")
 	}
@@ -131,14 +138,14 @@ local n = 0
 local rex = setmetatable({
   action = function(t) actions[t.name] = t end,
   bind = function() end,
-  client = {queue = function(name, a) queued[#queued + 1] = {name = name, session_id = a.session_id, window_id = a.window_id} end},
+  client = {queue = function(name, a) queued[#queued + 1] = {name = name, session_id = a.session_id, window_id = a.window_id, index = a.index and tostring(a.index)} end},
   ui = {pick = function(spec)
     n = n + 1
     picks[n] = {title = spec.title, allow_other = spec.allow_other == true, items = #(spec.items or {})}
     return ` + pickReturns + `
   end, input = function() return ` + inputReturns + ` end},
 }, {__index = real})
-` + lua + `
+` + stubs + lua + `
 local ok, err = pcall(actions["agenc_run"].run, ` + ctx + `, ` + args + `)
 return {ok = ok, err = err and tostring(err) or "", queued = queued, picks = picks}
 `
@@ -430,5 +437,46 @@ func TestAgencLuaAttachMissionTimeoutSaysMissionIsResuming(t *testing.T) {
 	}
 	if len(r.queued) != 0 {
 		t.Errorf("queued = %v after a timeout, want none", r.queued)
+	}
+}
+
+// remoteHostStub stands in for a session on another Rex server: rex.servers
+// names the server, and the hidden block run_remote opens there prints output
+// and exits 0.
+func remoteHostStub(output string) string {
+	return `rex.servers = function() return {"studio"} end
+rex.call = function(method, a)
+  if method == "session.new_block" then return {block_id = "remote"} end
+  if method == "block.close" then return {} end
+  if a.method == "process" then return {last_exit = {exit_code = 0}} end
+  return {content = ` + "[==[" + output + "]==]" + `}
+end
+`
+}
+
+// session.select looks for the session on the app's own server, so a tab on
+// another server is reached by its place in the session the app is showing.
+func TestAgencLuaRemoteSessionGoesToTheTabByPosition(t *testing.T) {
+	const ctx = `{client_id = "c", block_id = "b", session_id = "s0", server = "studio"}`
+	for _, tc := range []struct {
+		name, output, wantIndex string
+	}{
+		{"position reported", `{"session_id":"s","window_id":"w","tab_index":3}`, "3"},
+		{"older server reports no position", `{"session_id":"s","window_id":"w"}`, ""},
+		{"position is not a number", `{"session_id":"s","window_id":"w","tab_index":"3"}`, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := runAgencLuaWith(t, remoteHostStub(tc.output), ctx, `{command = "quickClaude"}`, "nil", "nil")
+			mustNotRaise(t, r.raised)
+			if tc.wantIndex == "" {
+				if len(r.queued) != 0 {
+					t.Errorf("queued = %v, want none", r.queued)
+				}
+				return
+			}
+			if len(r.queued) != 1 || r.queued[0]["name"] != "client.tab.goto" || r.queued[0]["index"] != tc.wantIndex {
+				t.Errorf("queued = %v, want one client.tab.goto %s", r.queued, tc.wantIndex)
+			}
+		})
 	}
 }
