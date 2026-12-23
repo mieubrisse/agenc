@@ -2,6 +2,7 @@ package tmux
 
 import (
 	"errors"
+	"fmt"
 	"net"
 	"os"
 	"os/exec"
@@ -169,6 +170,56 @@ func TestLinkedSessionsTellsNoServerFromAFailedQuery(t *testing.T) {
 			}
 			if got := errors.Is(err, terminal.ErrNoServer); got != test.wantNoServer {
 				t.Errorf("errors.Is(err, ErrNoServer) = %v, want %v: %v", got, test.wantNoServer, err)
+			}
+		})
+	}
+}
+
+// stubTmux puts a tmux on PATH that prints stdout and stderr and exits with
+// exitCode, for the answers of a live server, which no test here may start.
+func stubTmux(t *testing.T, stdout, stderr string, exitCode int) {
+	t.Helper()
+	dirpath := t.TempDir()
+	script := fmt.Sprintf("#!/bin/sh\nprintf '%%s' \"$STUB_STDOUT\"\nprintf '%%s' \"$STUB_STDERR\" >&2\nexit %d\n", exitCode)
+	if err := os.WriteFile(filepath.Join(dirpath, "tmux"), []byte(script), 0o755); err != nil {
+		t.Fatalf("failed to write the tmux stub: %v", err)
+	}
+	t.Setenv("PATH", dirpath)
+	t.Setenv("STUB_STDOUT", stdout)
+	t.Setenv("STUB_STDERR", stderr)
+}
+
+// TestLinkedSessionsOnAServerWithNoSessions checks that a running server with
+// no sessions reads as "nothing linked", although tmux fails the query.
+// scripts/e2e-palette-test.sh runs the same case on a real server.
+func TestLinkedSessionsOnAServerWithNoSessions(t *testing.T) {
+	stubTmux(t, "", "no current target\n", 1)
+	links, err := NewBackend("agenc-pool", testLogger{}).LinkedSessions()
+	if err != nil || links == nil || len(links) != 0 {
+		t.Fatalf("got %v, %v; want an empty map and no error", links, err)
+	}
+}
+
+// TestSessionPaneIDs uses the wording tmux 3.8a printed for each state.
+func TestSessionPaneIDs(t *testing.T) {
+	tests := []struct {
+		name           string
+		stdout, stderr string
+		exitCode       int
+		want           map[string]bool // nil means an error is expected
+	}{
+		{"panes", "%3\n%14\n", "", 0, map[string]bool{"3": true, "14": true}},
+		{"no such session", "", "can't find session: work\n", 1, map[string]bool{}},
+		{"server with no sessions", "", "no current target\n", 1, map[string]bool{}},
+		{"no server", "", "no server running on /tmp/tmux-501/default\n", 1, map[string]bool{}},
+		{"socket that may not be opened", "", "error connecting to /tmp/tmux-501/default (Permission denied)\n", 1, nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			stubTmux(t, test.stdout, test.stderr, test.exitCode)
+			got, err := SessionPaneIDs("work")
+			if (err != nil) != (test.want == nil) || !reflect.DeepEqual(got, test.want) {
+				t.Errorf("got %v, %v; want %v", got, err, test.want)
 			}
 		})
 	}

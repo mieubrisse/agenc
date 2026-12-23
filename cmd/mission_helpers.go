@@ -13,6 +13,7 @@ import (
 	"github.com/odyssey/agenc/internal/config"
 	"github.com/odyssey/agenc/internal/database"
 	"github.com/odyssey/agenc/internal/server"
+	agentmux "github.com/odyssey/agenc/internal/tmux"
 )
 
 // ============================================================================
@@ -79,9 +80,13 @@ func buildMissionPickerEntries(missions []*database.Mission, sessionMaxLen int) 
 }
 
 // filterLinkedMissions returns only running missions whose tmux pane is linked
-// into the given tmux session.
-func filterLinkedMissions(missions []*database.Mission, tmuxSession string) []*database.Mission {
-	linkedPanes := getSessionPaneIDs(tmuxSession)
+// into the given tmux session. It fails when tmux cannot say what the session
+// shows.
+func filterLinkedMissions(missions []*database.Mission, tmuxSession string) ([]*database.Mission, error) {
+	linkedPanes, err := agentmux.SessionPaneIDs(tmuxSession)
+	if err != nil {
+		return nil, stacktrace.Propagate(err, "could not ask the terminal which missions this session shows")
+	}
 	var filtered []*database.Mission
 	for _, m := range missions {
 		if m.TmuxPane == nil {
@@ -95,26 +100,7 @@ func filterLinkedMissions(missions []*database.Mission, tmuxSession string) []*d
 		}
 		filtered = append(filtered, m)
 	}
-	return filtered
-}
-
-// getSessionPaneIDs returns the set of tmux pane IDs (without the "%" prefix)
-// present in the given tmux session. Returns an empty map if the session doesn't
-// exist or tmux is not running.
-func getSessionPaneIDs(tmuxSession string) map[string]bool {
-	out, err := exec.Command("tmux", "list-panes", "-s", "-t", tmuxSession, "-F", "#{pane_id}").Output()
-	if err != nil {
-		return map[string]bool{}
-	}
-	panes := make(map[string]bool)
-	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
-		}
-		panes[strings.TrimPrefix(line, "%")] = true
-	}
-	return panes
+	return filtered, nil
 }
 
 // filterRunningMissions returns only missions that are currently running.

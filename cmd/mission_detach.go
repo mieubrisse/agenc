@@ -23,7 +23,7 @@ running in the pool and can be re-attached later with 'agenc mission attach'.
 Run from the pool session itself, on a mission no other session shows, it fails
 and says so, because the window is already where detaching would put it.
 It also fails when your terminal is running but cannot say which sessions show
-the mission.
+the mission, or, without arguments, which missions your session shows.
 
 Without arguments, opens an interactive fzf picker showing missions
 shown in the current session.
@@ -44,14 +44,14 @@ func detachPickerMissions(
 	list func(server.ListMissionsRequest) ([]*database.Mission, error),
 	tmuxSession string,
 	callingPane string,
-	tmuxFilter func([]*database.Mission, string) []*database.Mission,
+	tmuxFilter func([]*database.Mission, string) ([]*database.Mission, error),
 ) ([]*database.Mission, error) {
 	if tmuxSession != "" {
 		missions, err := list(server.ListMissionsRequest{})
 		if err != nil {
 			return nil, stacktrace.Propagate(err, "failed to list missions")
 		}
-		return tmuxFilter(missions, tmuxSession), nil
+		return tmuxFilter(missions, tmuxSession)
 	}
 	if callingPane == "" {
 		return nil, stacktrace.NewError("cannot list missions without a tmux session or a calling pane")

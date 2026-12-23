@@ -2,8 +2,11 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/odyssey/agenc/internal/terminal"
@@ -75,5 +78,57 @@ func TestListMissionsShownWithPaneEmptySessionIs400(t *testing.T) {
 	err := srv.handleListMissions(httptest.NewRecorder(), req)
 	if got := httpStatusFromError(err); err == nil || got != http.StatusBadRequest {
 		t.Errorf("err = %v, status = %d, want a 400", err, got)
+	}
+}
+
+// listShownWithFailedQuery lists the missions shown with a calling pane in
+// session "alpha" while the backend's LinkedSessions fails with queryErr.
+func listShownWithFailedQuery(t *testing.T, queryErr error) (*httptest.ResponseRecorder, error) {
+	t.Helper()
+	srv := newIdleTimeoutTestServer(t)
+	fake := terminal.NewFake()
+	srv.terminal = fake
+	_, callerPane := newPasteTestMission(t, srv, fake)
+	if err := fake.ShowWindow(callerPane, "alpha", false); err != nil {
+		t.Fatalf("ShowWindow: %v", err)
+	}
+	fake.Err["LinkedSessions"] = queryErr
+
+	req := httptest.NewRequest("GET", "/missions?shown_with_pane="+callerPane, nil)
+	rr := httptest.NewRecorder()
+	return rr, srv.handleListMissions(rr, req)
+}
+
+// TestListMissionsShownWithPaneReportsAFailedQuery checks that when a live
+// terminal cannot say which sessions show which missions, the list fails with
+// the reason instead of coming back empty, which reads as "nothing is shown".
+func TestListMissionsShownWithPaneReportsAFailedQuery(t *testing.T) {
+	rr, err := listShownWithFailedQuery(t, errors.New("query failed"))
+	if err == nil {
+		t.Fatalf("expected an error, got body %q", rr.Body.String())
+	}
+	if got := httpStatusFromError(err); got != http.StatusInternalServerError {
+		t.Errorf("status = %d, want 500", got)
+	}
+	for _, want := range []string{"could not ask the terminal", "query failed"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("message %q does not contain %q", err, want)
+		}
+	}
+}
+
+// TestListMissionsShownWithPaneNoTerminalServerIsEmpty checks that no running
+// terminal server still means an empty list: no session can show anything.
+func TestListMissionsShownWithPaneNoTerminalServerIsEmpty(t *testing.T) {
+	rr, err := listShownWithFailedQuery(t, fmt.Errorf("%w: no socket", terminal.ErrNoServer))
+	if err != nil {
+		t.Fatalf("expected an empty list, got %v", err)
+	}
+	var got []MissionResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("got %d missions, want none", len(got))
 	}
 }

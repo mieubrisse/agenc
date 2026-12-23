@@ -268,14 +268,58 @@ func parsePanePIDs(output string) []terminal.PaneInfo {
 // LinkedSessions returns a map of pane IDs (without "%" prefix) to the sorted
 // tmux session names they are linked into, excluding the pool session.
 //
-// If the tmux command fails, returns an empty map and the error, which wraps
+// A server with no sessions links nothing: an empty map and no error. If the
+// tmux command fails otherwise, returns an empty map and the error, which wraps
 // terminal.ErrNoServer when no tmux server is running.
 func (b *Backend) LinkedSessions() (map[string][]string, error) {
 	output, err := b.run("list-panes", "-a", "-F", "#{session_name} #{pane_id}")
 	if err != nil {
+		if tmuxStderr(err) == noSessionsMessage {
+			return map[string][]string{}, nil
+		}
 		return map[string][]string{}, listPanesError(err)
 	}
 	return parsePaneSessions(string(output), b.poolSessionName), nil
+}
+
+// noSessionsMessage is what tmux list-panes fails with, whatever its target,
+// when the server is running but has no sessions.
+const noSessionsMessage = "no current target"
+
+// SessionPaneIDs returns the set of pane IDs (without "%" prefix) in the given
+// session. The set is empty, with no error, when tmux says there is no such
+// session, including when no tmux server is running. Any other failure is an
+// error: what the session shows is then unknown.
+func SessionPaneIDs(session string) (map[string]bool, error) {
+	panes := make(map[string]bool)
+	// The colon makes tmux read the target as a session. list-panes takes a
+	// window target, so without it a missing session falls back to another one.
+	output, err := exec.Command("tmux", "list-panes", "-s", "-t", "="+session+":", "-F", "#{pane_id}").Output()
+	if err != nil {
+		stderr := tmuxStderr(err)
+		if stderr == noSessionsMessage || strings.HasPrefix(stderr, "can't find session: ") {
+			return panes, nil
+		}
+		err = listPanesError(err)
+		if errors.Is(err, terminal.ErrNoServer) {
+			return panes, nil
+		}
+		return nil, err
+	}
+	for _, paneID := range strings.Fields(string(output)) {
+		panes[strings.TrimPrefix(paneID, "%")] = true
+	}
+	return panes, nil
+}
+
+// tmuxStderr returns what a failed tmux command wrote to stderr, trimmed, or ""
+// when err carries none.
+func tmuxStderr(err error) string {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return strings.TrimSpace(string(exitErr.Stderr))
+	}
+	return ""
 }
 
 // listPanesError adds tmux's stderr to a failed list-panes, and wraps
@@ -284,11 +328,7 @@ func (b *Backend) LinkedSessions() (map[string][]string, error) {
 // socket as "error connecting to <path> (No such file or directory)". Any other
 // connection error, such as a permission one, can come from a live server.
 func listPanesError(err error) error {
-	var stderr string
-	var exitErr *exec.ExitError
-	if errors.As(err, &exitErr) {
-		stderr = strings.TrimSpace(string(exitErr.Stderr))
-	}
+	stderr := tmuxStderr(err)
 	noServer := strings.HasPrefix(stderr, "no server running on ") ||
 		(strings.HasPrefix(stderr, "error connecting to ") && strings.HasSuffix(stderr, "(No such file or directory)"))
 	switch {

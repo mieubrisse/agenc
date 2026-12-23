@@ -22,6 +22,9 @@ script_dirpath="$(cd "$(dirname "${0}")" && pwd)"
 # live in a fresh TMUX_TMPDIR under unique -L names, and the run aborts before
 # any popup unless the palette server's only client is the host pane.
 #
+# The last section uses the same private setup for `agenc mission detach` against
+# a third private server, which has no sessions.
+#
 # Needs tmux >= 3.3 (display-popup -e), fzf and sqlite3. Run via `make e2e-palette`, which
 # builds _build/agenc first; `make e2e` runs it too.
 
@@ -116,6 +119,14 @@ palette_tmux() {
     tmux -L "${PALETTE_SOCKET_NAME}" "$@"
 }
 
+# The default socket in this universe, the one AgenC's own tmux calls find. The
+# path is explicit so these calls cannot reach any other tmux server.
+default_socket_filepath="${universe_dirpath}/tmux-$(id -u)/default"
+
+empty_tmux() {
+    tmux -S "${default_socket_filepath}" "$@"
+}
+
 host_tmux() {
     tmux -L "${HOST_SOCKET_NAME}" "$@"
 }
@@ -127,6 +138,7 @@ cleanup() {
     "${agenc_binary_filepath}" server stop >/dev/null 2>&1 || true
     palette_tmux kill-server >/dev/null 2>&1 || true
     host_tmux kill-server >/dev/null 2>&1 || true
+    empty_tmux kill-server >/dev/null 2>&1 || true
     if [ -n "${universe_dirpath}" ] && [ "${universe_dirpath}/" != "/" ]; then
         rm -rf "${universe_dirpath}"
     fi
@@ -347,6 +359,52 @@ elif [ "$(cat "${mission_probe_filepath}")" != "${expected_mission_values}" ]; t
 else
     record_pass "${test_name}"
 fi
+
+# 5. Detach against a running tmux server that has no sessions. tmux fails
+#    list-panes there, but nothing can be attached, so detach must succeed and
+#    the picker must find nothing. AgenC has no pool session on this server and
+#    creates one only with a mission, so it stays empty.
+detach() {
+    AGENC_CALLING_SESSION_NAME="${PALETTE_SESSION_NAME}" "${agenc_binary_filepath}" mission detach "$@" 2>&1
+}
+empty_server_is_up() {
+    [ "$(empty_tmux display-message -p '#{server_sessions}' 2>/dev/null)" = "0" ]
+}
+empty_tmux -f /dev/null start-server \; set-option -s exit-empty off
+
+test_name="detach succeeds on a tmux server with no sessions"
+detach_rc=0
+detach_output="$(detach "${FAKE_MISSION_UUID:0:8}")" || detach_rc=$?
+if ! empty_server_is_up; then
+    record_fail "${test_name}" "the tmux server is not running with no sessions, so this proved nothing"
+elif [ "${detach_rc}" -ne 0 ]; then
+    record_fail "${test_name}" "exit ${detach_rc}: ${detach_output}"
+else
+    record_pass "${test_name}"
+fi
+
+test_name="detach picker finds nothing on a server with no sessions"
+detach_output="$(detach || true)"
+if grep -q "no missions linked to this tmux session" <<< "${detach_output}"; then
+    record_pass "${test_name}"
+else
+    record_fail "${test_name}" "${detach_output}"
+fi
+
+# 6. The same server, still running but not reachable: both forms must say so
+#    instead of claiming a success or an empty list.
+chmod 000 "${default_socket_filepath}"
+for detach_arg in "" "${FAKE_MISSION_UUID:0:8}"; do
+    test_name="detach ${detach_arg:-picker} says it could not ask the terminal"
+    detach_rc=0
+    detach_output="$(detach ${detach_arg:+"${detach_arg}"})" || detach_rc=$?
+    if [ "${detach_rc}" -ne 0 ] && grep -q "could not ask the terminal" <<< "${detach_output}"; then
+        record_pass "${test_name}"
+    else
+        record_fail "${test_name}" "exit ${detach_rc}: ${detach_output}"
+    fi
+done
+chmod 700 "${default_socket_filepath}"
 
 echo ""
 echo "  Palette E2E: ${passed}/${total} passed, ${failed} failed"

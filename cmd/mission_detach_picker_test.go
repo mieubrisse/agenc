@@ -1,6 +1,12 @@
 package cmd
 
 import (
+	"net"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/odyssey/agenc/internal/database"
@@ -22,9 +28,9 @@ func TestDetachPickerTmuxBranchUnchanged(t *testing.T) {
 		return detachTestMissions(), nil
 	}
 	filterCalledWith := ""
-	tmuxFilter := func(ms []*database.Mission, session string) []*database.Mission {
+	tmuxFilter := func(ms []*database.Mission, session string) ([]*database.Mission, error) {
 		filterCalledWith = session
-		return ms
+		return ms, nil
 	}
 
 	got, err := detachPickerMissions(list, "work", "%1", tmuxFilter)
@@ -50,9 +56,9 @@ func TestDetachPickerRexBranchAsksServer(t *testing.T) {
 		gotReq = r
 		return detachTestMissions(), nil
 	}
-	tmuxFilter := func([]*database.Mission, string) []*database.Mission {
+	tmuxFilter := func([]*database.Mission, string) ([]*database.Mission, error) {
 		t.Error("tmux filter must not run under Rex")
-		return nil
+		return nil, nil
 	}
 
 	_, err := detachPickerMissions(list, "", "@7", tmuxFilter)
@@ -61,6 +67,47 @@ func TestDetachPickerRexBranchAsksServer(t *testing.T) {
 	}
 	if gotReq.ShownWithPane != "@7" {
 		t.Errorf("ShownWithPane = %q, want %q", gotReq.ShownWithPane, "@7")
+	}
+}
+
+// TestDetachPickerReportsATmuxQueryFailure runs the picker's real tmux filter
+// against a tmux socket that may not be opened, and checks that it says so
+// instead of returning no missions. No tmux server is started or touched.
+func TestDetachPickerReportsATmuxQueryFailure(t *testing.T) {
+	if _, err := exec.LookPath("tmux"); err != nil {
+		t.Skip("tmux is not installed")
+	}
+	if os.Getuid() == 0 {
+		t.Skip("root may open any socket")
+	}
+	// Short, because a unix socket path is limited to about 104 bytes.
+	dirpath, err := os.MkdirTemp("/tmp", "agenc-picker-")
+	if err != nil {
+		t.Fatalf("failed to create a socket directory: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dirpath) })
+	t.Setenv("TMUX", "")
+	t.Setenv("TMUX_TMPDIR", dirpath)
+	socketDirpath := filepath.Join(dirpath, "tmux-"+strconv.Itoa(os.Getuid()))
+	if err := os.Mkdir(socketDirpath, 0o700); err != nil {
+		t.Fatalf("failed to create the socket directory: %v", err)
+	}
+	listener, err := net.Listen("unix", filepath.Join(socketDirpath, "default"))
+	if err != nil {
+		t.Fatalf("failed to create a socket: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	if err := os.Chmod(filepath.Join(socketDirpath, "default"), 0); err != nil {
+		t.Fatalf("failed to chmod the socket: %v", err)
+	}
+
+	list := func(server.ListMissionsRequest) ([]*database.Mission, error) { return detachTestMissions(), nil }
+	got, err := detachPickerMissions(list, "work", "", filterLinkedMissions)
+	if err == nil {
+		t.Fatalf("expected an error, got %d missions", len(got))
+	}
+	if !strings.Contains(err.Error(), "could not ask the terminal") {
+		t.Errorf("message does not say why: %v", err)
 	}
 }
 

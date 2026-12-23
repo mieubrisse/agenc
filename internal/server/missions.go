@@ -361,7 +361,10 @@ func (s *Server) handleListMissions(w http.ResponseWriter, r *http.Request) erro
 		if err != nil {
 			return err
 		}
-		missions = s.missionsShownInSession(missions, session)
+		missions, err = s.missionsShownInSession(missions, session)
+		if err != nil {
+			return err
+		}
 	}
 
 	for _, m := range missions {
@@ -387,8 +390,14 @@ func (s *Server) handleListMissions(w http.ResponseWriter, r *http.Request) erro
 }
 
 // missionsShownInSession keeps the missions whose pane the given session shows.
-func (s *Server) missionsShownInSession(missions []*database.Mission, session string) []*database.Mission {
-	paneSessions := s.linkedPaneSessions()
+// When the terminal cannot say, that is an error rather than a list with
+// missions missing, unless no terminal server is running: then no session can
+// be showing anything.
+func (s *Server) missionsShownInSession(missions []*database.Mission, session string) ([]*database.Mission, error) {
+	paneSessions, err := s.terminal.LinkedSessions()
+	if err != nil && !errors.Is(err, terminal.ErrNoServer) {
+		return nil, newHTTPErrorf(http.StatusInternalServerError, "could not ask the terminal which missions this session shows: %v", err)
+	}
 	var kept []*database.Mission
 	for _, m := range missions {
 		if m.TmuxPane == nil {
@@ -401,7 +410,7 @@ func (s *Server) missionsShownInSession(missions []*database.Mission, session st
 			}
 		}
 	}
-	return kept
+	return kept, nil
 }
 
 // handleGetMission handles GET /missions/{id}.
