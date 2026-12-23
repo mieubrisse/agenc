@@ -252,7 +252,7 @@ func runMissionNewWithClone() error {
 	}
 
 	fmt.Println("Preparing mission...")
-	missionRecord, err := client.CreateMission(server.CreateMissionRequest{
+	missionRecord, err := client.CreateMissionResponse(server.CreateMissionRequest{
 		Repo:        sourceMission.GitRepo,
 		Prompt:      promptFlag,
 		CloneFrom:   sourceMission.ID,
@@ -274,7 +274,7 @@ func runMissionNewWithClone() error {
 		fmt.Printf("Mission directory: %s\n", config.GetMissionDirpath(agencDirpath, missionRecord.ID))
 	}
 
-	printLaunchDestination(tmuxSession, callingPane)
+	printLaunchDestination(missionRecord, tmuxSession, callingPane)
 
 	return nil
 }
@@ -383,7 +383,7 @@ func createAndLaunchAdjutantMission(initialPrompt string) error {
 	}
 
 	fmt.Println("Preparing mission...")
-	missionRecord, err := client.CreateMission(server.CreateMissionRequest{
+	missionRecord, err := client.CreateMissionResponse(server.CreateMissionRequest{
 		Adjutant:    true,
 		Prompt:      initialPrompt,
 		TmuxSession: tmuxSession,
@@ -400,7 +400,7 @@ func createAndLaunchAdjutantMission(initialPrompt string) error {
 
 	fmt.Printf("Created Adjutant mission: %s\n", missionRecord.ShortID)
 
-	printLaunchDestination(tmuxSession, callingPane)
+	printLaunchDestination(missionRecord, tmuxSession, callingPane)
 
 	return nil
 }
@@ -526,7 +526,7 @@ func createAndLaunchMission(
 	}
 
 	fmt.Println("Preparing mission...")
-	missionRecord, err := client.CreateMission(server.CreateMissionRequest{
+	missionRecord, err := client.CreateMissionResponse(server.CreateMissionRequest{
 		Repo:           gitRepoName,
 		Prompt:         initialPrompt,
 		TmuxSession:    tmuxSession,
@@ -546,7 +546,7 @@ func createAndLaunchMission(
 
 	fmt.Printf("Created mission: %s\n", missionRecord.ShortID)
 
-	printLaunchDestination(tmuxSession, callingPane)
+	printLaunchDestination(missionRecord, tmuxSession, callingPane)
 
 	return nil
 }
@@ -554,7 +554,11 @@ func createAndLaunchMission(
 // printLaunchDestination reports where the new mission ended up. callingPane
 // is what getCallerTarget returned: non-empty only under Rex, where the server
 // moves the new window into that pane's session.
-func printLaunchDestination(tmuxSession, callingPane string) {
+func printLaunchDestination(missionRecord *server.MissionResponse, tmuxSession, callingPane string) {
+	if missionRecord.NotShown {
+		fmt.Printf("Not shown in any session. To open it: agenc mission attach %s\n", missionRecord.ShortID)
+		return
+	}
 	fmt.Println(launchDestinationMessage(headlessFlag, sourceFlag, tmuxSession, callingPane, callerIsUnderRex()))
 }
 

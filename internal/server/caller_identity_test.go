@@ -409,6 +409,9 @@ func TestCreateMission_ReportsTerminalLocation(t *testing.T) {
 	if fake.LocationAskedPane != *resp.TmuxPane {
 		t.Errorf("WindowLocation asked about pane %q, want the new mission's pane %q", fake.LocationAskedPane, *resp.TmuxPane)
 	}
+	if resp.NotShown {
+		t.Error("the window is shown but not_shown was true")
+	}
 }
 
 func TestCreateMission_ShowWindowFailureHasNoTerminalLocation(t *testing.T) {
@@ -421,6 +424,9 @@ func TestCreateMission_ShowWindowFailureHasNoTerminalLocation(t *testing.T) {
 	if resp.TerminalSessionID != "" || resp.TerminalWindowID != "" {
 		t.Errorf("window stayed in the pool but location %q/%q was reported", resp.TerminalSessionID, resp.TerminalWindowID)
 	}
+	if !resp.NotShown {
+		t.Error("window stayed in the pool but not_shown was false")
+	}
 }
 
 func TestCreateMission_HeadlessHasNoTerminalLocation(t *testing.T) {
@@ -432,6 +438,21 @@ func TestCreateMission_HeadlessHasNoTerminalLocation(t *testing.T) {
 	})
 	if resp.TerminalSessionID != "" || resp.TerminalWindowID != "" {
 		t.Errorf("headless create reported location %q/%q", resp.TerminalSessionID, resp.TerminalWindowID)
+	}
+	if resp.NotShown {
+		t.Error("a headless create asks for no session, so not_shown must be false")
+	}
+}
+
+// A calling pane the backend cannot place leaves the mission in the pool, and
+// the response must say so.
+func TestCreateMission_UnplaceableCallerIsNotShown(t *testing.T) {
+	fake := terminal.NewFake()
+	resp := createWithCallerPaneAfterSetup(t, fake, func(p string) string {
+		return `{"calling_pane":"` + p + `","no_focus":true}`
+	}, func() { fake.Err["SessionOfPane"] = errors.New("not found") })
+	if !resp.NotShown {
+		t.Error("the caller's session could not be resolved but not_shown was false")
 	}
 }
 

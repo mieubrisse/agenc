@@ -85,6 +85,29 @@ func TestRunRexSuccessReturnsStdout(t *testing.T) {
 	}
 }
 
+// The rex CLI looks blocks up only in the session of REX_BLOCK or REX_SESSION,
+// so a server started from a tab must not pass either on.
+func TestBackendCallsDoNotCarryTheStartingTab(t *testing.T) {
+	installFakeRexBinary(t, `echo "block=$REX_BLOCK session=$REX_SESSION server=$REX_SERVER"`, slowTimeout)
+	t.Setenv("REX_BLOCK", "block:elsewhere")
+	t.Setenv("REX_SESSION", "session:elsewhere")
+	t.Setenv("REX_SERVER", "unix:///private")
+
+	const inherited = "block=block:elsewhere session=session:elsewhere server=unix:///private\n"
+	if out, err := NewRunner().run(nil, "x"); err != nil || string(out) != inherited {
+		t.Fatalf("control: Runner call saw %q (err %v), want the caller's tab %q", out, err, inherited)
+	}
+
+	const want = "block= session= server=unix:///private\n"
+	b := NewBackend("pool", "", nil)
+	if out, err := b.run("x"); err != nil || string(out) != want {
+		t.Errorf("Backend.run saw %q (err %v), want %q", out, err, want)
+	}
+	if out, err := b.runStdin([]byte("p"), "x"); err != nil || string(out) != want {
+		t.Errorf("Backend.runStdin saw %q (err %v), want %q", out, err, want)
+	}
+}
+
 func TestConstructorsUseTheDeadline(t *testing.T) {
 	installFakeRexBinary(t, hangScript, hangTimeout)
 	calls := map[string]func() error{

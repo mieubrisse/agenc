@@ -3092,6 +3092,13 @@ else
         env -u TMUX -u AGENC_CALLING_SESSION_NAME REX_BLOCK="999999" \
         "${agenc_test}" mission detach "${detach_mission_short_id}"
 
+    # A mission that cannot be moved to the caller's session still starts, in
+    # the pool. mission new must say so rather than report it as shown.
+    run_test_output_contains "mission new from an unresolvable pane says so" \
+        '^Not shown in any session. To open it: agenc mission attach [0-9a-f]{8}$' \
+        env -u TMUX -u AGENC_CALLING_SESSION_NAME REX_BLOCK="999999" \
+        "${agenc_test}" mission new --blank
+
     tmux kill-session -t "=${detach_host_session}" >/dev/null 2>&1 || true
     tmux kill-session -t "=${detach_caller_session}" >/dev/null 2>&1 || true
 fi

@@ -67,6 +67,11 @@ type MissionResponse struct {
 	// counted from 1; 0 when the backend cannot say.
 	TerminalTabIndex int `json:"terminal_tab_index,omitempty"`
 
+	// NotShown is true when the caller of a create ran in a terminal session
+	// but the new mission's window is not shown in any. Only the create handler
+	// sets it. The mission exists and can be attached.
+	NotShown bool `json:"not_shown,omitempty"`
+
 	// IsAdjutant is true if the mission has a .adjutant marker file.
 	IsAdjutant bool `json:"is_adjutant"`
 
@@ -471,6 +476,12 @@ type CreateMissionRequest struct {
 	ClaudeEnv map[string]string `json:"claude_env"`
 }
 
+// notShown reports whether a caller that ran in a terminal session was left
+// without the new mission's window in any session.
+func (req CreateMissionRequest) notShown(shown bool) bool {
+	return !shown && !req.Headless && (req.TmuxSession != "" || req.CallingPane != "")
+}
+
 // resolveTrustedMcpServers reads the MCP trust configuration for a repo from
 // cached config, mirroring the wrapper's loadTrustedMcpServers. Returns nil for
 // adjutant/blank missions (empty repo name) or when no repo config exists — a
@@ -660,6 +671,7 @@ func (s *Server) handleCreateMission(w http.ResponseWriter, r *http.Request) err
 	}
 
 	resp := toMissionResponse(missionRecord)
+	resp.NotShown = req.notShown(shown)
 	if shown {
 		s.fillTerminalLocation(&resp, missionRecord)
 	}
@@ -866,11 +878,14 @@ func (s *Server) handleCreateClonedMission(w http.ResponseWriter, req CreateMiss
 	s.seedMissionTrustBestEffort(dstAgentDirpath, sourceMission.GitRepo, missionRecord.ShortID)
 
 	// Spawn wrapper (may fail for interactive missions without tmux_session — that's OK)
-	if _, err := s.spawnWrapper(missionRecord, req); err != nil {
+	shown, err := s.spawnWrapper(missionRecord, req)
+	if err != nil {
 		s.logger.Printf("Failed to spawn wrapper for cloned mission %s: %v", missionRecord.ShortID, err)
 	}
 
-	writeJSON(w, http.StatusCreated, toMissionResponse(missionRecord))
+	resp := toMissionResponse(missionRecord)
+	resp.NotShown = req.notShown(shown)
+	writeJSON(w, http.StatusCreated, resp)
 	return nil
 }
 

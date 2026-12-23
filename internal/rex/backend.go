@@ -46,17 +46,18 @@ type Backend struct {
 }
 
 // NewBackend returns a Rex backend that creates its pool session with the label
-// poolSessionName and records that session's ID in poolIDFilepath.
+// poolSessionName and records that session's ID in poolIDFilepath. It works on
+// every session, so its rex calls never carry the tab this process started in.
 func NewBackend(poolSessionName, poolIDFilepath string, logger interface{ Printf(string, ...any) }) *Backend {
 	b := &Backend{
 		poolSessionName: poolSessionName,
 		poolIDFilepath:  poolIDFilepath,
 		logger:          logger,
 		run: func(args ...string) ([]byte, error) {
-			return runRex(nil, args...)
+			return runRexFromNoTab(nil, args...)
 		},
 		runStdin: func(stdin []byte, args ...string) ([]byte, error) {
-			return runRex(stdin, args...)
+			return runRexFromNoTab(stdin, args...)
 		},
 	}
 	data, err := os.ReadFile(poolIDFilepath)

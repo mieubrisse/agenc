@@ -386,15 +386,6 @@ func (c *Client) PasteToMission(id, text string) error {
 	return c.Post("/missions/"+id+"/paste", PasteRequest{Text: text}, nil)
 }
 
-// CreateMission creates a new mission via the server.
-func (c *Client) CreateMission(req CreateMissionRequest) (*database.Mission, error) {
-	resp, err := c.CreateMissionResponse(req)
-	if err != nil {
-		return nil, err
-	}
-	return resp.ToMission(), nil
-}
-
 // CreateMissionResponse creates a new mission and returns the server's full
 // response, including where the mission's window landed.
 func (c *Client) CreateMissionResponse(req CreateMissionRequest) (*MissionResponse, error) {
