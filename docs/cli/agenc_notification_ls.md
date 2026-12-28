@@ -1,0 +1,26 @@
+## agenc notification ls
+
+List notifications (default: unread only)
+
+### Synopsis
+
+List notifications. By default only unread notifications are shown.
+Use --all to see read notifications too. Use --repo or --kind to filter.
+
+```
+agenc notification ls [flags]
+```
+
+### Options
+
+```
+      --all           include read notifications
+  -h, --help          help for ls
+      --kind string   filter by kind (e.g. writeable_copy.conflict)
+      --repo string   filter by source repo (canonical name)
+```
+
+### SEE ALSO
+
+* [agenc notification](agenc_notification.md)	 - List, read, and post AgenC notifications
+

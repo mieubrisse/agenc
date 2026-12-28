@@ -1,0 +1,75 @@
+{
+    "permissions": {
+        "allow": [
+            "Read(.)",
+            "Read(./**)",
+            "Edit(./**)",
+            "Write(./**)",
+            "Glob(.)",
+            "Glob(./**)",
+            "Grep(.)",
+            "Grep(./**)",
+            "Read(~/.gitconfig)",
+            "Read(~/.claude.json)",
+            "Read(~/.claude/.claude.json)",
+            "Read(~/.agenc/**)",
+            "Glob(~/.agenc/**)",
+            "Grep(~/.agenc/**)",
+            "Bash(bd:*)",
+            "Bash(go:*)",
+            "Bash(./_build/agenc:*)",
+            "Bash(./_build/agenc-test:*)",
+            "Bash(tree:*)",
+            "Bash(make:*)",
+            "Bash(find:*)",
+            "Bash(gofmt:*)",
+            "Bash(golangci-lint:*)",
+            "Bash(sqlite3:*)",
+            "Bash(rm:*)",
+            "Bash(cp:*)",
+            "Bash(mv:*)",
+            "Bash(tmux list-panes:*)",
+            "Bash(tmux list-sessions:*)",
+            "Bash(tmux capture-pane:*)",
+            "Bash(tmux display-message:*)",
+            "Bash(tmux list-windows:*)",
+            "Bash(agenc server logs print:*)"
+        ],
+        "ask": [
+            "Bash(bd init)",
+            "Bash(bd init *)"
+        ],
+        "deny": [
+            "Read(./.env)",
+            "Read(./.env.*)",
+            "Read(./secrets/**)",
+            "Bash(rm -rf:*)",
+            "Bash(sudo:*)",
+            "Bash(git commit --no-verify:*)",
+            "Bash(git commit -n:*)",
+            "Skill(agenc-engineer:*)"
+        ]
+    },
+    "sandbox": {
+        "filesystem": {
+            "allowWrite": [
+                "//tmp",
+                "//private/tmp/claude",
+                "//private/tmp/claude-*/**",
+                "~/Library/Caches/golangci-lint"
+            ]
+        },
+        "network": {
+            "allowLocalBinding": true,
+            "allowedDomains": [
+                "vuln.go.dev"
+            ],
+            "allowUnixSockets": [
+                "//tmp/claude",
+                "//private/tmp/claude",
+                "//tmp/claude-*/**",
+                "//private/tmp/claude-*/**"
+            ]
+        }
+    }
+}

@@ -1,0 +1,41 @@
+# Build output
+/_build/
+/dist/
+
+# Test environment
+/_test-env/
+
+# Go
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+*.test
+*.out
+coverage-test.log
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment
+.env
+.env.*
+
+# Claude Code
+.claude/settings.local.json
+
+# Generated at build time by cmd/genprime (embedded via go:embed)
+internal/claudeconfig/prime_content.md
+
+# Beads / Dolt runtime files (added by bd init)
+.dolt/
+*.db
+.beads-credential-key
